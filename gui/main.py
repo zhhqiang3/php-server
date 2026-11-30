@@ -186,6 +186,12 @@ class MainWindow(QMainWindow):
 
 
 def main() -> None:
+    if sys.platform == "win32" and not getattr(sys, "frozen", False):
+        # 源码运行时任务栏默认显示 python.exe 的图标，
+        # 设置独立 AppUserModelID 后才会用窗口自己的 icon.ico
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("zhhqiang3.php-server")
     app = QApplication(sys.argv)
     apply_appearance(app)
     win = MainWindow()

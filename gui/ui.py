@@ -154,11 +154,16 @@ def build_stylesheet(dark: bool) -> str:
         border-top-left-radius: 4px;
         border-top-right-radius: 4px;
         margin-right: 2px;
+        color: {muted};
     }}
     QTabBar::tab:selected {{
         border-color: {line};
         border-bottom-color: transparent;
         font-weight: 600;
+        color: {accent};
+    }}
+    QTabBar::tab:hover {{
+        color: {accent_hover};
     }}
 
     QGroupBox {{
