@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QComboBox,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -21,7 +22,14 @@ from PyQt6.QtWidgets import (
 
 from core.ini_editor import COMMON_SETTINGS, EXTENSIONS, IniEditor, Setting
 from core.php_manager import PHPManager
-from gui.ui import PageHeader, Switch, primary, section_title
+from gui.ui import (
+    PageHeader,
+    Switch,
+    primary,
+    row_card,
+    section_title,
+    title_tag,
+)
 
 _HIGHLIGHT = QTextCharFormat()
 _HIGHLIGHT.setBackground(QColor(255, 200, 0, 90))
@@ -117,7 +125,7 @@ class IniPage(QWidget):
 
         tabs = QTabWidget()
         tabs.addTab(self._build_common_tab(), "常用设置")
-        tabs.addTab(self._build_ext_tab(), "扩展")
+        tabs.addTab(self._build_ext_tab(), f"扩展 ({len(EXTENSIONS)})")
         tabs.addTab(self._build_raw_tab(), "原始文本")
 
         layout = QVBoxLayout(self)
@@ -134,10 +142,10 @@ class IniPage(QWidget):
             self.version.setCurrentIndex(idx)
         else:
             self._reload()
-        self.header.set_subtitle(f"正在编辑 PHP {version} 的 php.ini")
+        self.header.set_subtitle(f"{version} · 修改保存前自动备份为 *.bak-时间戳")
 
     def _build_common_tab(self) -> QWidget:
-        # 按设计稿分组渲染：组标题（灰色小字）+ 该组的行
+        # 设计稿：分组 + 每项一张设置卡片（key 等宽蓝字 + 中文标签 tag + 下拉 + 说明）
         groups: dict[str, list] = {name: [] for name in _GROUP_ORDER}
         for setting in COMMON_SETTINGS:
             groups.setdefault(_SETTING_GROUP.get(setting.key, "其他"), []).append(setting)
@@ -151,27 +159,43 @@ class IniPage(QWidget):
             if not settings:
                 continue
             content_layout.addWidget(section_title(group_name))
-            form = QFormLayout()
-            form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
-            form.setHorizontalSpacing(18)
-            form.setVerticalSpacing(10)
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(10)
+            grid.setVerticalSpacing(10)
+            col = 0
+            row_idx = 0
             for setting in settings:
                 row = _SettingRow(setting)
                 self._rows[setting.key] = row
-                wrap = QWidget()
-                line = QHBoxLayout(wrap)
-                line.setContentsMargins(0, 0, 0, 0)
-                line.setSpacing(10)
-                line.addWidget(row.box, 0)
+
+                card = row_card()
+                inner = QVBoxLayout(card)
+                inner.setContentsMargins(10, 8, 10, 10)
+                inner.setSpacing(6)
+                key_lbl = QLabel(setting.key)
+                key_lbl.setStyleSheet(
+                    "font-family: 'Consolas'; color: #3f92d9;"
+                    "background: transparent; border: none;"
+                )
+                title_line = QHBoxLayout()
+                title_line.setSpacing(8)
+                title_line.addWidget(key_lbl)
+                title_line.addWidget(title_tag(setting.label))
+                title_line.addStretch(1)
+                inner.addLayout(title_line)
+                inner.addWidget(row.box)
                 if setting.hint:
                     hint = QLabel(setting.hint)
-                    hint.setStyleSheet("color: #888;")
-                    line.addWidget(hint, 1)
-                else:
-                    line.addStretch(1)
-                form.addRow(setting.label, wrap)
-            content_layout.addLayout(form)
+                    hint.setStyleSheet("color: #888; background: transparent; border: none;")
+                    hint.setWordWrap(True)
+                    inner.addWidget(hint)
+
+                grid.addWidget(card, row_idx, col)
+                col += 1
+                if col == 2:
+                    col = 0
+                    row_idx += 1
+            content_layout.addLayout(grid)
 
         save_btn = primary("保存常用设置")
         save_btn.clicked.connect(self.save_common)

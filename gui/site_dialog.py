@@ -93,16 +93,35 @@ class SiteDialog(QDialog):
 
         self.hint = QLabel("")
         self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color: #888;")
+        # 设计稿：hosts 提示是蓝色 info 横幅
+        self.hint.setStyleSheet(
+            "background: rgba(63,146,217,0.12);"
+            "border: 1px solid rgba(63,146,217,0.45);"
+            "border-radius: 6px; padding: 6px 10px; color: #cfe6fa;"
+        )
+
+        def _helper(text: str) -> QLabel:
+            lbl = QLabel(text)
+            lbl.setStyleSheet("color: #888; border: none; background: transparent;")
+            return lbl
+
+        port_row = QHBoxLayout()
+        port_row.setContentsMargins(0, 0, 0, 0)
+        port_row.setSpacing(8)
+        port_row.addWidget(self.port, 1)
+        port_row.addWidget(_helper("HTTP 默认 80"))
 
         form = QFormLayout()
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(10)
         form.addRow("名称", self.name)
+        form.addRow("", _helper("站点名会自动生成域名和目录名（唯一标识）"))
         form.addRow("域名", host_row)
-        form.addRow("端口", self.port)
+        form.addRow("", _helper("默认跟随站点名自动生成 .local 域名"))
+        form.addRow("端口", port_row)
         form.addRow("网站目录", root_row)
-        form.addRow("PHP", self.php_box)
+        form.addRow("", _helper("物理存放路径，目录不存在将自动创建入口 index.php"))
+        form.addRow("PHP 版本", self.php_box)
         form.addRow("", self.hint)
 
         if current:
@@ -114,7 +133,7 @@ class SiteDialog(QDialog):
             # 域名跟着站点名走：<名>.local
             self.name.textChanged.connect(self._sync_default_host)
 
-        ok_btn = QPushButton("确定" if current else "创建站点")
+        ok_btn = QPushButton("✓ 保存" if current else "✓ 创建站点")
         ok_btn.setProperty("role", "primary")
         ok_btn.setDefault(True)
         cancel_btn = QPushButton("取消")

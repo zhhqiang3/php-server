@@ -98,17 +98,24 @@ def _build_ui(page):
         QAbstractItemView,
         QCheckBox,
         QLabel,
+        QLineEdit,
         QPushButton,
         QTableWidget,
         QTextEdit,
         QVBoxLayout,
+        QWidget,
     )
 
-    page.table = QTableWidget(0, 5)
-    page.table.setHorizontalHeaderLabels(["名称", "域名", "端口", "PHP", "fastcgi"])
+    page.table = QTableWidget(0, 6)
+    page.table.setHorizontalHeaderLabels(["名称", "域名", "端口", "PHP 版本", "状态", "fastcgi"])
     page.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     page.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     page.table.itemSelectionChanged.connect(page._load_selected)
+    page.search = QLineEdit()
+    page.count_badge = QLabel()
+    page.detail_rows = {k: QLabel() for k in ("host", "port", "root", "php", "cgi")}
+    page.detail_badge = QLabel()
+    page.detail_box = QWidget()
     page.conf = QTextEdit()
     page.conf_title = QLabel()
     page.cgi_check = QCheckBox()
@@ -137,7 +144,7 @@ def test_table_shows_fastcgi_port(qapp, sandbox, fake_php, page):
     page.sites.add("s2", "b.local", 8081, str(sandbox / "w2"), "8.4.27")
     page.refresh()
     assert page.table.rowCount() == 2
-    texts = [page.table.item(r, 4).text() for r in range(2)]
+    texts = [page.table.item(r, 5).text() for r in range(2)]
     assert "127.0.0.1:9803" in texts
     assert "127.0.0.1:9804" in texts
 

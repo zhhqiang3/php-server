@@ -14,11 +14,13 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QApplication,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMenu,
     QStatusBar,
     QTabWidget,
+    QWidget,
 )
 
 from gui.appearance import (
@@ -36,6 +38,7 @@ from gui.log_page import LogPage
 from gui.nginx_page import NginxPage
 from gui.php_page import PhpPage
 from gui.site_page import SitePage
+from gui.ui import badge, dot
 
 
 class MainWindow(QMainWindow):
@@ -73,6 +76,21 @@ class MainWindow(QMainWindow):
         self._build_menus()
 
         self.setStatusBar(QStatusBar())
+        # 状态栏左右分区（设计稿）：左 PHP 版本 + Nginx 状态点；右端口/回环信息
+        sb = self.statusBar()
+        self._sb_php = QLabel("")
+        self._sb_nginx_dot = dot("gray", "Nginx 运行状态")
+        self._sb_nginx = QLabel("")
+        sb_left = QWidget()
+        left_row = QHBoxLayout(sb_left)
+        left_row.setContentsMargins(0, 0, 0, 0)
+        left_row.setSpacing(6)
+        left_row.addWidget(self._sb_php)
+        left_row.addWidget(self._sb_nginx_dot)
+        left_row.addWidget(self._sb_nginx)
+        sb.addWidget(sb_left)
+        self._sb_right = QLabel("Localhost 127.0.0.1")
+        sb.addPermanentWidget(self._sb_right)
         self.php_page.changed.connect(self._sync)
         self.php_page.changed.connect(self.home_page.refresh)
         # 首页点卡片 -> 跳到对应页签
@@ -130,6 +148,10 @@ class MainWindow(QMainWindow):
         )
         brand.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.menuBar().setCornerWidget(brand, Qt.Corner.TopLeftCorner)
+        # 右侧：服务就绪徽标（设计稿顶栏）
+        self.menuBar().setCornerWidget(
+            badge("● 服务就绪", "green"), Qt.Corner.TopRightCorner
+        )
 
         quit_action = QAction("退出", self)
         quit_action.triggered.connect(self.close)
@@ -192,8 +214,15 @@ class MainWindow(QMainWindow):
 
     def _sync(self) -> None:
         active = self.php_page.mgr.active() or "未选择"
-        nginx = "Nginx 运行中" if self.site_page.nginx.running() else "Nginx 未运行"
-        self.statusBar().showMessage(f"PHP {active}    {nginx}")
+        running = self.site_page.nginx.running()
+        self._sb_php.setText(f"</> PHP {active}")
+        self._sb_nginx.setText("Nginx 运行中" if running else "Nginx 未运行")
+        self._sb_nginx_dot.setProperty("kind", "green" if running else "gray")
+        from gui.ui import restyle
+
+        restyle(self._sb_nginx_dot)
+        # 兼容旧行为：瞬态消息仍然走 showMessage
+        self.statusBar().showMessage(f"PHP {active}    {'Nginx 运行中' if running else 'Nginx 未运行'}")
 
 
 def main() -> None:

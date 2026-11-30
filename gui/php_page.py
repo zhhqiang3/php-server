@@ -68,8 +68,6 @@ class PhpPage(QWidget):
 
         # --- 下载安装（版本卡片内底部） ---
         self.major = QComboBox()
-        note = QLabel("从 windows.php.net 下载 NTS x64 包，解压到 data/versions/")
-        note.setStyleSheet("color: #888;")
         install_btn = QPushButton("安装该主版本最新版")
         install_btn.clicked.connect(self.install_latest)
         all_btn = QPushButton("查看可下载版本…")
@@ -91,9 +89,15 @@ class PhpPage(QWidget):
         version_layout.setSpacing(0)
         version_layout.addWidget(self.list, 1)
         version_layout.addLayout(actions)
-        version_layout.addWidget(note)
         version_layout.addLayout(row)
         version_layout.addWidget(self.download)
+        version_hint = QLabel(
+            "提示：双击行进入该版本的 php.ini 配置页；每个版本各占一个 fastcgi 端口（8.3→9803、8.4→9804）"
+        )
+        version_hint.setStyleSheet(
+            "color: #8b8b8b; background: transparent; border: none; padding: 0 10px 8px;"
+        )
+        version_layout.addWidget(version_hint)
 
         # --- 依赖与扩展（下半区：面板带两个子页签） ---
         self.detail_title = QLabel("选择一个版本查看依赖与扩展")
@@ -144,12 +148,16 @@ class PhpPage(QWidget):
 
         deps_card = card_panel()
         deps_layout = QVBoxLayout(deps_card)
-        deps_layout.setContentsMargins(12, 12, 12, 0)
+        deps_layout.setContentsMargins(12, 12, 12, 8)
         deps_layout.setSpacing(8)
         deps_layout.addWidget(self.detail_title)
         deps_layout.addWidget(deps_tabs, 1)
+        deps_hint = QLabel("开关修改后需保存 php.ini 生效（php.ini 页 → 扩展）")
+        deps_hint.setStyleSheet("color: #8b8b8b; background: transparent; border: none;")
+        deps_layout.addWidget(deps_hint)
 
-        self.header = PageHeader("PHP", "已安装的版本、下载安装与依赖扩展")
+        self.header = PageHeader("PHP", "多版本安装、切换与扩展管理")
+        self.header.add_tag("CLI / FastCGI")
         self.header.add_action(self.active)
         self.header.add_action(use_btn)
         self.header.add_action(ini_btn)
@@ -177,7 +185,13 @@ class PhpPage(QWidget):
             self.list.setCellWidget(
                 i, 1, badge("当前使用" if is_active else "已安装", "blue" if is_active else "gray")
             )
-            self.list.setItem(i, 2, QTableWidgetItem(str(self.mgr.versions_dir / version)))
+            try:
+                port_chip = f"   :{self.mgr.cgi_port(version)}"
+            except Exception:  # noqa: BLE001 — 端口换算失败就只显示路径
+                port_chip = ""
+            self.list.setItem(
+                i, 2, QTableWidgetItem(f"{self.mgr.versions_dir / version}{port_chip}")
+            )
             ini = self.mgr.ini_path(version)
             self.list.setItem(i, 3, QTableWidgetItem(ini.name if ini else "—"))
         if selected in installed:

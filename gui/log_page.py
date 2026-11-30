@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -64,10 +65,21 @@ class LogPage(QWidget):
         self.count_label = QLabel("")
         self.count_label.setStyleSheet("color: #888; background: transparent; border: none;")
 
+        # 关键词过滤（设计稿工具行的「过滤关键词…」）
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("过滤关键词…")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.textChanged.connect(lambda _t: self.load())
+
+        export_btn = QPushButton("导出日志")
+        export_btn.clicked.connect(self.export_log)
+
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self.source, 1)
+        top.addWidget(self.filter_edit, 1)
         top.addWidget(reload_btn)
+        top.addWidget(export_btn)
 
         controls = QHBoxLayout()
         controls.setSpacing(8)
@@ -166,8 +178,14 @@ class LogPage(QWidget):
         error_re = re.compile(r"\b(error|critical|emerg|fail)|错误|失败", re.IGNORECASE)
         warn_re = re.compile(r"\b(warn|deprecated)|警告", re.IGNORECASE)
 
+        needle = ""
+        if hasattr(self, "filter_edit"):
+            needle = self.filter_edit.text().strip().lower()
+
         parts = []
         for line in raw.splitlines():
+            if needle and needle not in line.lower():
+                continue
             escaped = html.escape(line, quote=False)
             if error_re.search(line):
                 color = error_color
@@ -177,6 +195,26 @@ class LogPage(QWidget):
                 color = default
             parts.append(f'<span style="color:{color};">{escaped}</span>')
         self.text.setHtml("<br>".join(parts) or "&nbsp;")
+
+    def export_log(self) -> None:
+        """把当前日志内容另存为文本文件。"""
+        log = self._current()
+        if log is None:
+            return
+        from PyQt6.QtWidgets import QFileDialog
+
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出日志", log.path.name, "日志文件 (*.log);;文本文件 (*.txt)"
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(log.read())
+        except OSError as exc:
+            QMessageBox.critical(self, "导出失败", str(exc))
+            return
+        self.hint.setText(f"已导出到 {path}")
 
     def _restart_timer(self) -> None:
         if self.follow.isChecked():

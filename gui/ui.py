@@ -32,6 +32,7 @@ def build_stylesheet(dark: bool) -> str:
     accent = _accent(dark)
     accent_hover = _accent_hover(dark)
     danger = "#e06c6c" if dark else "#c0392b"
+    danger_hover = "#e87b7b" if dark else "#d4524a"
     muted = "#8b8b8b" if dark else "#7a7a7a"
     line = "#3c3c3c" if dark else "#dcdcdc"
     hover_bg = "rgba(63,146,217,0.16)" if dark else "rgba(47,111,181,0.10)"
@@ -46,6 +47,7 @@ def build_stylesheet(dark: bool) -> str:
     accent_bg = "rgba(63,146,217,0.16)" if dark else "rgba(47,111,181,0.10)"
     muted_bg = "rgba(139,139,139,0.14)" if dark else "rgba(122,122,122,0.12)"
     warning = "#e5b567" if dark else "#b7791f"
+    row_bg = "rgba(0,0,0,0.25)" if dark else "rgba(0,0,0,0.05)"
 
     return f"""
     QPushButton {{
@@ -92,6 +94,18 @@ def build_stylesheet(dark: bool) -> str:
         border-color: {danger};
         color: {danger};
         background: transparent;
+    }}
+
+    QPushButton[role="danger-filled"] {{
+        background: {danger};
+        border: 1px solid {danger};
+        color: #ffffff;
+        font-weight: 600;
+    }}
+    QPushButton[role="danger-filled"]:hover {{
+        background: {danger_hover};
+        border-color: {danger_hover};
+        color: #ffffff;
     }}
 
     QPushButton[role="ghost"] {{
@@ -154,21 +168,23 @@ def build_stylesheet(dark: bool) -> str:
         top: -1px;
     }}
     QTabBar::tab {{
-        padding: 6px 16px;
+        padding: 5px 16px;
         border: 1px solid transparent;
-        border-top-left-radius: 4px;
-        border-top-right-radius: 4px;
-        margin-right: 2px;
+        border-radius: 6px;
+        margin-right: 4px;
         color: {muted};
     }}
     QTabBar::tab:selected {{
-        border-color: {line};
-        border-bottom-color: transparent;
+        background: {accent};
+        border-color: {accent};
         font-weight: 600;
-        color: {accent};
+        color: #ffffff;
     }}
     QTabBar::tab:hover {{
         color: {accent_hover};
+    }}
+    QTabBar::tab:selected:hover {{
+        color: #ffffff;
     }}
 
     QGroupBox {{
@@ -338,10 +354,33 @@ def build_stylesheet(dark: bool) -> str:
         background: transparent; border: none;
     }}
 
+    QLabel[titleTag="true"] {{
+        background: {muted_bg};
+        color: {muted};
+        border-radius: 4px;
+        padding: 1px 8px;
+        font-size: 8pt;
+        background-clip: content;
+    }}
+
+    QLabel[monoChip="true"] {{
+        background: {input_bg};
+        color: {muted};
+        border-radius: 3px;
+        padding: 1px 6px;
+        font-family: "JetBrains Mono", "Consolas";
+        font-size: 8pt;
+    }}
+
     QFrame[cardPanel="true"] {{
         background: {card_bg};
         border: 1px solid {line};
         border-radius: 8px;
+    }}
+    QFrame[rowCard="true"] {{
+        background: {row_bg};
+        border: none;
+        border-radius: 6px;
     }}
     """
 
@@ -446,6 +485,20 @@ class Card(QFrame):
         layout.addLayout(title_row)
         layout.addWidget(self.body)
 
+        # 行容器 / 底部操作条（设计稿的卡片富内容），有内容时才显示
+        self.rows_container = QWidget()
+        self.rows_layout = QVBoxLayout(self.rows_container)
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setSpacing(6)
+        self.rows_container.setVisible(False)
+        self.footer = QWidget()
+        self.footer_layout = QHBoxLayout(self.footer)
+        self.footer_layout.setContentsMargins(0, 2, 0, 0)
+        self.footer_layout.setSpacing(8)
+        self.footer.setVisible(False)
+        layout.addWidget(self.rows_container)
+        layout.addWidget(self.footer)
+
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 — Qt 命名
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
@@ -454,6 +507,29 @@ class Card(QFrame):
     def add_action(self, btn: QPushButton) -> QPushButton:
         self.actions_layout.addWidget(btn)
         return btn
+
+    def add_row(self, widget: QWidget) -> None:
+        """往卡片内容区加一行富内容（站点行 / 版本行 / 记录行…）。"""
+        self.rows_container.setVisible(True)
+        self.rows_layout.addWidget(widget)
+
+    def clear_rows(self) -> None:
+        while self.rows_layout.count():
+            item = self.rows_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.rows_container.setVisible(False)
+
+    def add_footer(self, widget: QWidget) -> QWidget:
+        """底部操作条（设计稿卡片的 footer 按钮行）。"""
+        self.footer.setVisible(True)
+        self.footer_layout.addWidget(widget)
+        return widget
+
+    def add_footer_stretch(self) -> None:
+        self.footer.setVisible(True)
+        self.footer_layout.addStretch(1)
 
     def set_badge(self, text: str, kind: str = "gray") -> None:
         """标题旁的胶囊徽标；text 为空则隐藏。"""
@@ -513,10 +589,18 @@ class PageHeader(QWidget):
 
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(12)
+        title_row.setSpacing(10)
         title_row.addWidget(self.title)
         title_row.addWidget(self.subtitle, 1)
         title_row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignTop)
+
+        # 标题旁的小芯片（vHosts、CLI/FastCGI 等设计稿 tag），插在标题右侧
+        self._tags: list[QLabel] = []
+        self._tags_row = QHBoxLayout()
+        self._tags_row.setContentsMargins(0, 2, 0, 0)
+        self._tags_row.setSpacing(6)
+        title_row.insertSpacing(1, 8)
+        title_row.insertLayout(2, self._tags_row)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -534,6 +618,13 @@ class PageHeader(QWidget):
     def set_subtitle(self, text: str) -> None:
         self.subtitle.setText(text)
         self.subtitle.setVisible(bool(text))
+
+    def add_tag(self, text: str) -> QLabel:
+        """在标题右侧追加一枚小芯片（设计稿的 title tag）。"""
+        tag = title_tag(text)
+        self._tags.append(tag)
+        self._tags_row.addWidget(tag)
+        return tag
 
     def set_breadcrumb(self, parent_text: str, on_back) -> None:
         """显示面包屑：parent_text 是来源页名，点箭头返回。"""
@@ -633,8 +724,29 @@ def card_panel() -> QFrame:
     return frame
 
 
+def row_card() -> QFrame:
+    """卡片内部的深色行条（站点行 / 版本行 / 记录行）。"""
+    frame = QFrame()
+    frame.setProperty("rowCard", True)
+    return frame
+
+
 def section_title(text: str) -> QLabel:
     """区块小标题（大写风格、灰色小字）。"""
     lbl = QLabel(text)
     lbl.setProperty("sectionTitle", True)
+    return lbl
+
+
+def title_tag(text: str) -> QLabel:
+    """页面标题旁的小芯片（如 vHosts、CLI/FastCGI、hosts 路径）。"""
+    lbl = QLabel(text)
+    lbl.setProperty("titleTag", True)
+    return lbl
+
+
+def mono_chip(text: str) -> QLabel:
+    """等宽字体小芯片（如 :9804、路径）。"""
+    lbl = QLabel(text)
+    lbl.setProperty("monoChip", True)
     return lbl

@@ -13,11 +13,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+import webbrowser  # noqa: E402
+
 from PyQt6.QtWidgets import (  # noqa: E402
     QAbstractItemView,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -90,10 +93,10 @@ class NginxPage(QWidget):
         manage_row.addStretch(1)
         manage_row.addWidget(self.uninstall_btn)
 
-        # 站点监听表：server_name / listen / fastcgi_pass
-        self.vhost_table = QTableWidget(0, 3)
+        # 站点监听表：server_name / listen / fastcgi_pass / 状态 / 快捷动作
+        self.vhost_table = QTableWidget(0, 5)
         self.vhost_table.setHorizontalHeaderLabels(
-            ["server_name", "listen", "upstream (fastcgi_pass)"]
+            ["server_name", "listen", "upstream (fastcgi_pass)", "状态", "快捷动作"]
         )
         self.vhost_table.verticalHeader().setVisible(False)
         self.vhost_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -103,9 +106,9 @@ class NginxPage(QWidget):
         )
         self.vhost_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.vhost_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.vhost_table.setMaximumHeight(150)
+        self.vhost_table.setMaximumHeight(180)
 
-        vhost_title = QLabel("站点监听")
+        vhost_title = QLabel("站点监听 (vHosts & Upstream)")
         vhost_title.setStyleSheet("font-weight: 600; background: transparent; border: none;")
         vhost_hint = QLabel("来自各站点的 site.conf 片段；站点增删改后自动重载 Nginx")
         vhost_hint.setStyleSheet("color: #888; background: transparent; border: none;")
@@ -147,7 +150,8 @@ class NginxPage(QWidget):
         events_layout.addWidget(events_title)
         events_layout.addWidget(self.log, 1)
 
-        self.header = PageHeader("Nginx", "从官网下载一个 Windows 版并管理它的运行")
+        self.header = PageHeader("Nginx", "本地反向代理与虚拟主机服务")
+        self.header.add_tag("vHosts / Reverse Proxy")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -187,20 +191,30 @@ class NginxPage(QWidget):
             from core.site_manager import SiteManager, cgi_port_for
 
             rows = [
-                (
-                    s.get("host", ""),
-                    str(s.get("port", "")),
-                    f"127.0.0.1:{cgi_port_for(s, self.php_stub())}",
-                )
+                (s.get("host", ""), str(s.get("port", "")), cgi_port_for(s, self.php_stub()))
                 for s in SiteManager().list_sites()
             ]
         except Exception:  # noqa: BLE001 — 站点信息读不到就留空表
             rows = []
+        running = self.mgr.running()
         self.vhost_table.setRowCount(len(rows))
-        for i, (host, port, upstream) in enumerate(rows):
+        for i, (host, port, cgi) in enumerate(rows):
             self.vhost_table.setItem(i, 0, QTableWidgetItem(host))
-            self.vhost_table.setItem(i, 1, QTableWidgetItem(port))
-            self.vhost_table.setItem(i, 2, QTableWidgetItem(upstream))
+            self.vhost_table.setItem(i, 1, QTableWidgetItem(f"{port} (HTTP)"))
+            self.vhost_table.setItem(i, 2, QTableWidgetItem(f"127.0.0.1:{cgi}"))
+            self.vhost_table.setItem(i, 3, QTableWidgetItem("正常代理" if running else "已停止"))
+            # 快捷动作：打开站点
+            wrap = QWidget()
+            row_l = QHBoxLayout(wrap)
+            row_l.setContentsMargins(0, 2, 0, 2)
+            row_l.setSpacing(6)
+            open_btn = QPushButton("打开")
+            open_btn.setToolTip(f"浏览器访问 http://{host}:{port}/")
+            open_btn.clicked.connect(
+                lambda _=False, h=host, p=port: webbrowser.open(f"http://{h}:{p}/")
+            )
+            row_l.addWidget(open_btn)
+            self.vhost_table.setCellWidget(i, 4, wrap)
 
     def php_stub(self):
         """fastcgi 端口换算需要的 PHPManager；懒加载避免循环依赖。"""

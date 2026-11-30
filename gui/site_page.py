@@ -9,8 +9,10 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QSplitter,
@@ -27,7 +29,7 @@ from core.nginx_manager import NginxManager
 from core.php_manager import PHPManager
 from core.site_manager import SiteManager, cgi_port_for
 from gui.site_dialog import SiteDialog
-from gui.ui import PageHeader, card_panel, danger, dot, primary
+from gui.ui import PageHeader, badge, card_panel, danger, dot, primary
 
 
 class SitePage(QWidget):
@@ -38,15 +40,23 @@ class SitePage(QWidget):
         self.nginx = NginxManager()
         self.cgi = CgiManager()
 
-        # --- 站点列表 ---
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["名称", "域名", "端口", "PHP", "fastcgi"])
+        # --- 站点列表（设计稿：搜索框 + 计数徽标 + 6 列表格） ---
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["名称", "域名", "端口", "PHP 版本", "状态", "fastcgi"]
+        )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._load_selected)
         self.table.doubleClicked.connect(self.edit)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索站点名称、域名或端口…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(lambda _t: self.refresh())
+        self.count_badge = badge("0 个站点", "gray")
 
         add_btn = primary("新增站点…")
         add_btn.clicked.connect(self.add)
@@ -65,17 +75,51 @@ class SitePage(QWidget):
             buttons.addWidget(b)
         buttons.addStretch(1)
 
+        search_row = QHBoxLayout()
+        search_row.setContentsMargins(10, 10, 10, 8)
+        search_row.setSpacing(8)
+        search_row.addWidget(self.search, 1)
+        search_row.addWidget(self.count_badge)
+
         # --- 左栏：站点列表（卡片容器） ---
         left_card = card_panel()
         left_layout = QVBoxLayout(left_card)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(0)
+        left_layout.addLayout(search_row)
         left_layout.addWidget(self.table, 1)
         left_layout.addLayout(buttons)
+        table_hint = QLabel("提示：单击站点行查看右侧详情与 Nginx 配置片段，双击可编辑")
+        table_hint.setStyleSheet(
+            "color: #8b8b8b; background: transparent; border: none; padding: 0 10px 8px;"
+        )
+        left_layout.addWidget(table_hint)
 
-        # --- 右栏：站点配置片段（卡片容器） ---
-        self.conf_title = QLabel("站点配置：选择站点后编辑 data/sites/<名>/site.conf")
-        self.conf_title.setStyleSheet("font-weight: bold; background: transparent;")
+        # --- 右栏：站点详情 + 配置片段（卡片容器） ---
+        self.detail_rows: dict[str, QLabel] = {}
+        detail_box = QWidget()
+        detail_form = QFormLayout(detail_box)
+        detail_form.setContentsMargins(0, 0, 0, 0)
+        detail_form.setHorizontalSpacing(18)
+        detail_form.setVerticalSpacing(6)
+        for key, label in (
+            ("host", "绑定域名"),
+            ("port", "监听端口"),
+            ("root", "网站根目录"),
+            ("php", "PHP 版本"),
+            ("cgi", "php-cgi 端口"),
+        ):
+            value = QLabel("—")
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.detail_rows[key] = value
+            detail_form.addRow(QLabel(label), value)
+        self.detail_badge = badge("", "gray")
+        detail_form.addRow(QLabel("状态"), self.detail_badge)
+        detail_box.setVisible(False)
+        self.detail_box = detail_box
+
+        self.conf_title = QLabel("Nginx 配置片段")
+        self.conf_title.setStyleSheet("font-weight: 600; background: transparent;")
         self.conf = QTextEdit()
         self.conf.setFontFamily("Consolas")
         self.conf.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
@@ -98,6 +142,7 @@ class SitePage(QWidget):
         conf_layout.setContentsMargins(12, 12, 12, 12)
         conf_layout.setSpacing(10)
         conf_layout.addWidget(self.conf_title)
+        conf_layout.addWidget(detail_box)
         conf_layout.addWidget(self.conf, 1)
         conf_layout.addLayout(conf_buttons)
 
@@ -164,7 +209,18 @@ class SitePage(QWidget):
 
     def refresh(self) -> None:
         selected = self._selected_name()
+        needle = self.search.text().strip().lower() if hasattr(self, "search") else ""
         rows = self.sites.list_sites()
+        if needle:
+            rows = [
+                s
+                for s in rows
+                if needle in str(s.get("name", "")).lower()
+                or needle in str(s.get("host", "")).lower()
+                or needle in str(s.get("port", "")).lower()
+            ]
+        self.count_badge.setText(f"{len(rows)} 个站点")
+        running = self.nginx.running()
         self.table.setRowCount(len(rows))
         for i, site in enumerate(rows):
             values = [
@@ -172,6 +228,7 @@ class SitePage(QWidget):
                 site.get("host", ""),
                 str(site.get("port", "")),
                 site.get("php", ""),
+                "运行中" if running else "已停止",
                 f"127.0.0.1:{cgi_port_for(site, self.php)}",
             ]
             for col, value in enumerate(values):
@@ -203,10 +260,25 @@ class SitePage(QWidget):
         if site is None:
             self.conf.clear()
             self.conf.setEnabled(False)
-            self.conf_title.setText("站点配置：选择站点后编辑 data/sites/<名>/site.conf")
+            self.detail_box.setVisible(False)
+            self.conf_title.setText("Nginx 配置片段：选择站点后编辑 data/sites/<名>/site.conf")
             return
         self.conf.setEnabled(True)
-        self.conf_title.setText(f"站点配置：{site['name']}  data/sites/{site['name']}/site.conf")
+        self.detail_box.setVisible(True)
+        self.conf_title.setText(f"Nginx 配置片段 — data/sites/{site['name']}/site.conf")
+        # 详情键值区（设计稿右栏上半部分）
+        running = self.nginx.running()
+        cgi_port = cgi_port_for(site, self.php)
+        self.detail_rows["host"].setText(str(site.get("host", "")))
+        self.detail_rows["port"].setText(f"{site.get('port', '')} (HTTP)")
+        self.detail_rows["root"].setText(str(site.get("root", "")))
+        self.detail_rows["php"].setText(f"{site.get('php', '')} (CLI / FPM)")
+        self.detail_rows["cgi"].setText(str(cgi_port))
+        self.detail_badge.setText("运行中" if running else "已停止")
+        self.detail_badge.setProperty("kind", "green" if running else "gray")
+        from gui.ui import restyle
+
+        restyle(self.detail_badge)
         self.conf.setPlainText(self.sites.read_conf(site["name"]))
 
     # ---------- 增删改（弹窗） ----------
@@ -403,9 +475,14 @@ class SitePage(QWidget):
         QMessageBox.information(self, "配置正常", output or "nginx -t 通过")
 
     def _update_cgi_info(self) -> None:
+        """php-cgi 状态 pills（设计稿底部控制条右侧的绿色胶囊行）。"""
         ports = self.cgi.running_ports()
         if ports:
-            text = "php-cgi：" + "，".join(f"{v} :{p}" for v, p in sorted(ports))
+            pills = "　".join(
+                f"<span style='color:#2ecc71'>●</span> PHP {v} → 端口 {p}"
+                for v, p in sorted(ports)
+            )
+            text = f"php-cgi：{pills}"
         else:
             text = "php-cgi：未运行"
         state = "运行中" if self.nginx.running() else "未运行"
