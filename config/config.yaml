@@ -1,6 +1,6 @@
 php:
   versions_dir: data/versions
-  active: 8.4.27
+  active: 8.3.36
   majors:
   - '8.4'
   - '8.3'
@@ -10,7 +10,7 @@ php:
   - '7.4'
   cgi_ports:
     8.3.36: 9803
-    8.4.27: 9804
+    8.4.28: 9805
 nginx:
   dir: data/nginx
   conf: data/nginx/conf/nginx.conf
@@ -22,5 +22,5 @@ hosts:
   marker_begin: '# BEGIN php-server'
   marker_end: '# END php-server'
 ui:
-  theme: 跟随系统
+  theme: 浅色
   font_size: 10

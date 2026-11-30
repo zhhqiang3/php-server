@@ -52,7 +52,7 @@ def test_main_window_builds(qapp, sandbox, fake_php, monkeypatch):
     from gui.main import MainWindow
 
     win = MainWindow()
-    tabs = win.centralWidget()
+    tabs = win.tabs  # 品牌条入窗后，centralWidget 是包装容器，页签在 win.tabs
     assert tabs.count() == 7
     titles = [tabs.tabText(i) for i in range(tabs.count())]
     assert titles == ["首页", "站点", "PHP", "php.ini", "Nginx", "Hosts", "日志"]
@@ -69,7 +69,7 @@ def test_ini_tab_hidden_by_default(qapp, sandbox, fake_php, monkeypatch):
     from gui.main import MainWindow
 
     win = MainWindow()
-    tabs = win.centralWidget()
+    tabs = win.tabs  # 品牌条入窗后，centralWidget 是包装容器，页签在 win.tabs
     ini_idx = win._index_of(tabs, win.ini_page)
     assert ini_idx >= 0
     assert tabs.isTabVisible(ini_idx) is False
@@ -89,7 +89,7 @@ def test_view_ini_navigates_to_ini_page(qapp, sandbox, fake_php, monkeypatch):
     from gui.main import MainWindow
 
     win = MainWindow()
-    tabs = win.centralWidget()
+    tabs = win.tabs  # 品牌条入窗后，centralWidget 是包装容器，页签在 win.tabs
     win.show_ini("8.4.27")
     assert tabs.currentIndex() == win._index_of(tabs, win.ini_page)
     assert win.ini_page.version.currentText() == "8.4.27"
@@ -105,7 +105,7 @@ def test_ini_back_returns_to_php(qapp, sandbox, fake_php, monkeypatch):
     from gui.main import MainWindow
 
     win = MainWindow()
-    tabs = win.centralWidget()
+    tabs = win.tabs  # 品牌条入窗后，centralWidget 是包装容器，页签在 win.tabs
     win.show_ini("8.4.27")
     win.show_php()
     assert tabs.currentIndex() == win._index_of(tabs, win.php_page)
@@ -125,3 +125,42 @@ def test_main_window_switch_theme(qapp, sandbox, fake_php, monkeypatch):
     assert load_config()["ui"]["theme"] == "深色"
     win._set_font_size(14)
     assert load_config()["ui"]["font_size"] == 14
+
+
+def _main_window(sandbox, fake_php, monkeypatch):
+    import core.nginx_manager as nm
+
+    monkeypatch.setattr(nm.NginxManager, "running", lambda self: False)
+    monkeypatch.setattr(nm.NginxManager, "version", lambda self: None)
+    monkeypatch.setattr(nm.NginxManager, "installed", lambda self: False)
+
+    from gui.main import MainWindow
+
+    return MainWindow()
+
+
+def test_status_bar_syncs_runtime_state(qapp, sandbox, fake_php, monkeypatch):
+    """Nginx 状态变化后 _sync 会刷新左下角文字与状态点，且有轮询兜底。"""
+    win = _main_window(sandbox, fake_php, monkeypatch)
+    assert win._status_timer.isActive() and win._status_timer.interval() == 2000
+
+    win.site_page.nginx.running = lambda: False
+    win._sync()
+    assert win._sb_nginx.text() == "Nginx 未运行"
+    assert win._sb_nginx_dot.property("kind") == "gray"
+
+    win.site_page.nginx.running = lambda: True
+    win._sync()
+    assert win._sb_nginx.text() == "Nginx 运行中"
+    assert win._sb_nginx_dot.property("kind") == "green"
+
+
+def test_status_php_switcher(qapp, sandbox, fake_php, monkeypatch):
+    """左下角 PHP 状态可切换已安装版本，切换后状态栏立即更新。"""
+    win = _main_window(sandbox, fake_php, monkeypatch)
+    assert "点击切换" in win._sb_php.text()
+
+    win._switch_php("8.3.36")
+    assert win.php_page.mgr.active() == "8.3.36"
+    assert "8.3.36" in win._sb_php.text()
+    assert "8.3.36" in win.php_page.active.text()

@@ -49,6 +49,39 @@ def test_use_switches_active_version(qapp, sandbox, fake_php, page, stub_window)
     assert stub_window.statusBar().messages  # 状态栏提示
 
 
+def test_click_version_number_switches(qapp, sandbox, fake_php, page, stub_window):
+    """点版本号列即切换；当前版本行变粗体且行内按钮禁用。"""
+    from PyQt6.QtWidgets import QPushButton
+
+    page.refresh()
+    row = 1
+    target = page.list.item(row, 0).text()
+    assert page.list.item(row, 0).font().underline(), "未选中的版本号应显示为可点链接"
+
+    page.list.cellClicked.emit(row, 0)
+    assert PHPManager().active() == target
+    assert page.active.text().endswith(target)
+
+    active_row = next(
+        r for r in range(page.list.rowCount())
+        if page.list.item(r, 0).text() == target
+    )
+    assert page.list.item(active_row, 0).font().bold()
+    ops = [
+        b for b in page.list.cellWidget(active_row, 5).findChildren(QPushButton)
+        if b.text() == "设为当前"
+    ]
+    assert ops and not ops[0].isEnabled(), "当前版本的「设为当前」应禁用"
+
+    # 点其它列只查看扩展，不应误切当前版本
+    other_row = next(
+        r for r in range(page.list.rowCount())
+        if page.list.item(r, 0).text() != target
+    )
+    page.list.cellClicked.emit(other_row, 3)
+    assert PHPManager().active() == target
+
+
 def test_extension_states_rendered(qapp, sandbox, fake_php, page):
     page.refresh()
     page.list.selectRow(0)
@@ -87,3 +120,71 @@ def test_view_ini_without_selection(qapp, sandbox, fake_php, page):
     page.list.setCurrentCell(-1, -1)
     page.view_ini()
     assert got == []
+
+
+def test_remove_failure_does_not_report_deleted(
+    qapp, sandbox, fake_php, page, monkeypatch, stub_window
+):
+    """WinError 5 失败时不能广播「已删除」，也不能改动列表状态。"""
+    from core import events
+
+    page.refresh()
+    page.list.selectRow(0)
+    version = page.list.item(0, 0).text()
+    before = len(events.history())
+
+    def boom(_version):
+        raise OSError("[WinError 5] 拒绝访问: 'brotlicommon.dll'")
+
+    monkeypatch.setattr(page.mgr, "remove", boom)
+    page.remove()
+
+    added = events.history()[before:]
+    assert any(e["level"] == "ERROR" and "失败" in e["message"] for e in added)
+    assert not any("已删除" in e["message"] for e in added), "失败却广播了删除成功"
+    listed = {page.list.item(r, 0).text() for r in range(page.list.rowCount())}
+    assert version in listed
+
+
+def test_prune_button_noop_when_every_major_is_latest(
+    qapp, sandbox, fake_php, page, stub_window
+):
+    assert page.prune_btn.text() == "清理旧版本"
+    before = page.mgr.installed()
+    page.prune_old_versions()  # 8.3.36 / 8.4.27 分属不同主版本
+    assert page.mgr.installed() == before
+
+
+def test_install_finished_auto_prunes_old_patch(
+    qapp, sandbox, fake_php, page, monkeypatch, stub_window
+):
+    import gui.php_page as pp
+    from core import events
+
+    monkeypatch.setattr(
+        pp, "prune",
+        lambda **kw: [{
+            "status": "已清理", "old": "8.4.27", "new": "8.4.28", "stopped": [],
+        }],
+    )
+    before = len(events.history())
+    page._finished("8.4.28")
+    assert any("已清理" in e["message"] for e in events.history()[before:])
+
+
+def test_remove_success_event_reports_stopped_processes(
+    qapp, sandbox, fake_php, page, monkeypatch, stub_window
+):
+    from core import events
+
+    page.refresh()
+    page.list.selectRow(0)
+    before = len(events.history())
+    monkeypatch.setattr(page.mgr, "remove", lambda _version: [101, 102])
+    page.remove()
+
+    added = events.history()[before:]
+    assert any(
+        e["level"] == "WARN" and "已删除" in e["message"] and "2 个 php-cgi" in e["message"]
+        for e in added
+    )

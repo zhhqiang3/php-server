@@ -129,7 +129,7 @@ class IniPage(QWidget):
         tabs.addTab(self._build_raw_tab(), "原始文本")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(10)
         layout.addWidget(self.header)
         layout.addWidget(tabs, 1)
@@ -228,7 +228,9 @@ class IniPage(QWidget):
         for ext in EXTENSIONS:
             sw = Switch()
             sw.setToolTip(ext.note or ext.dll)
-            sw.toggled.connect(lambda _on, e=ext.name: self._toggle_ext(e, _on))
+            # Switch 自己在 toggled 里更新文字/样式；保存时统一读 isChecked()
+            # 写入 php.ini。这里不要再接一个槽——原来接的 _toggle_ext 并不存在，
+            # 点开关会在 PyQt 槽里抛 AttributeError，进程被 abort(0xC0000409)。
             self._ext_boxes[ext.name] = sw
 
             name = QLabel(ext.name + (f"（{ext.note}）" if ext.note else ""))

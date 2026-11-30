@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import stat
+import time
 import zipfile
 from pathlib import Path
 
@@ -140,14 +143,60 @@ class PHPManager:
         version = max(versions, key=_version_key)
         return self.install(version, progress=progress, cancel=cancel)
 
-    def remove(self, version: str) -> None:
+    # ---------- 删除 ----------
+
+    def stop_version_processes(self, version: str) -> list[int]:
+        """结束从该版本目录启动的全部 php-cgi，返回被结束的 PID 列表。
+
+        延迟导入：cgi_manager 顶层依赖 PHPManager，写在模块顶部会循环引用。
+        进程枚举失败不应掩盖真正的删除错误，这里吞掉异常由 rmtree 自行报错。
+        """
+        from core.cgi_manager import terminate_version_processes
+
+        try:
+            return terminate_version_processes(self.versions_dir, version)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def remove(self, version: str) -> list[int]:
+        """删除整个版本目录，返回被强制结束的 php-cgi PID 列表。
+
+        Windows 上 php-cgi.exe 加载的 DLL 会被映像加载器锁住，直接 rmtree
+        会抛 ``[WinError 5] 拒绝访问``（截图里的 brotlicommon.dll）。所以：
+        先按版本目录终止所有 php-cgi（含 GUI 重启后的孤儿）→ 再删目录，
+        只读文件由 onerror 兜底，句柄释放慢时重试一次。
+        """
         dest = self.versions_dir / version
+        stopped = self.stop_version_processes(version)
         if dest.exists():
-            shutil.rmtree(dest)
-        if self.active() == version:
-            cfg = load_config()
-            cfg.setdefault("php", {})["active"] = ""
+            for attempt in range(2):
+                try:
+                    shutil.rmtree(dest, onerror=_force_remove)
+                    break
+                except OSError as exc:
+                    if attempt:
+                        raise OSError(
+                            f"无法删除 PHP {version}：{exc}。\n"
+                            "请确认该版本的 php-cgi / php.exe 已全部退出后重试；"
+                            "目录可能只删除了一部分。"
+                        ) from exc
+                    # taskkill 是异步的，句柄偶尔还没释放；再清一次进程后重试
+                    stopped += self.stop_version_processes(version)
+                    time.sleep(0.3)
+        cfg = load_config()
+        php_cfg = cfg.setdefault("php", {})
+        changed = False
+        if php_cfg.get("active") == version:
+            remaining = self.installed()  # 目录已删，自动回退到剩余最高版本
+            php_cfg["active"] = remaining[0] if remaining else ""
+            changed = True
+        ports = php_cfg.get("cgi_ports")
+        if isinstance(ports, dict) and version in ports:
+            ports.pop(version)
+            changed = True
+        if changed:
             save_config(cfg)
+        return list(dict.fromkeys(stopped))
 
     # ---------- fastcgi 端口 ----------
 
@@ -179,6 +228,18 @@ class PHPManager:
         ports[key] = port
         save_config(cfg)
         return port
+
+
+def _force_remove(func, path, exc_info) -> None:
+    """shutil.rmtree 的 onerror：只读文件清掉只读位后重试一次。
+
+    PHP 官方 zip 偶尔带 R 属性，Windows 上删这类文件同样报 WinError 5。
+    """
+    try:
+        os.chmod(path, stat.S_IWRITE)
+    except OSError:
+        raise exc_info[1].with_traceback(exc_info[2])
+    func(path)
 
 
 def _default_cgi_port(version: str) -> int:

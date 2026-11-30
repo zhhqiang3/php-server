@@ -37,7 +37,7 @@ app.processEvents()
 
 CASES = {
     "点 php.ini 的「返回 PHP 列表」按钮": """
-        win.show_ini("8.4.27")
+        win.show_ini(win.php_page.mgr.installed()[0])
         app.processEvents()
         btn = win.ini_page.findChildren(type(win.ini_page.version).__mro__[0].__bases__[0])
         # 直接找那个按钮：按文字匹配
@@ -82,7 +82,7 @@ CASES = {
         print("OK")
     """,
     "ini 搜索框输入触发回调": """
-        win.show_ini("8.4.27")
+        win.show_ini(win.php_page.mgr.installed()[0])
         app.processEvents()
         bar = win.ini_page.findChildren(type(win.ini_page).__mro__[0])
         from gui.ini_page import _SearchBar
@@ -94,7 +94,7 @@ CASES = {
         print("OK")
     """,
     "扩展开关切换触发样式更新": """
-        win.show_ini("8.4.27")
+        win.show_ini(win.php_page.mgr.installed()[0])
         app.processEvents()
         sws = win.ini_page._ext_boxes
         assert sws, "没有扩展开关"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 from core.php_manager import PHPManager
@@ -74,6 +75,17 @@ class CgiManager:
         for port in list(self._procs):
             self.stop(port)
 
+    def stop_version(self, version: str) -> list[int]:
+        """停掉本实例跟踪的、属于该版本的所有 php-cgi，返回端口列表。
+
+        只处理自己启动的进程；其它会话/旧实例遗留的孤儿由
+        terminate_version_processes() 按版本目录兜底结束。
+        """
+        ports = [port for port, (ver, _) in self._procs.items() if ver == version]
+        for port in ports:
+            self.stop(port)
+        return ports
+
     def sync_all(self) -> list[tuple[str, int]]:
         """按当前站点配置对齐 php-cgi 进程。
 
@@ -101,6 +113,9 @@ class CgiManager:
 
     def restart_all(self) -> list[tuple[str, int]]:
         """全部停掉再按当前站点配置重新拉起，返回 [(版本, 端口)]。"""
+        # 旧实例 / GUI 重启后遗留的孤儿进程不在这张表里，不先清掉就会
+        # 在同一个端口上越堆越多（截图里 9804 有 3 个 php-cgi 就是这个原因）。
+        self.cleanup_stale()
         self.stop_all()
         started: list[tuple[str, int]] = []
         for site in self.sites.list_sites():
@@ -135,6 +150,71 @@ class CgiManager:
             except (OSError, subprocess.TimeoutExpired):
                 continue
         return killed
+
+
+def version_processes(versions_dir: Path, version: str) -> list[tuple[int, str]]:
+    """命令行里引用了该版本目录的 php-cgi 进程（含 GUI 重启后的孤儿）。
+
+    命令行形如 ``D:\\...\\versions\\8.4.27\\php-cgi.exe -b 127.0.0.1:9804``，
+    用「版本目录 + 分隔符」匹配，避免 8.4.27 误伤 8.4.278。
+    """
+    target = str((versions_dir / version).resolve()).replace("/", "\\").lower()
+    marker = target.rstrip("\\") + "\\"
+    result = []
+    for pid, cmdline in _list_php_cgi():
+        cmd = (cmdline or "").replace("/", "\\").lower()
+        if marker in cmd or cmd.rstrip('" ').endswith(target):
+            result.append((pid, cmdline))
+    return result
+
+
+def terminate_version_processes(versions_dir: Path, version: str) -> list[int]:
+    """强制结束从该版本目录启动的所有 php-cgi，返回被结束的 PID。
+
+    Windows 的映像加载器会锁住已加载的 DLL，直接 rmtree 会抛
+    ``[WinError 5] 拒绝访问``；删除 PHP 版本前必须先释放这些句柄。
+    用 taskkill /F 而非 Popen.terminate，是因为要覆盖本实例未跟踪的
+    孤儿进程（GUI 重启后 _procs 会丢）。
+    """
+    if sys.platform != "win32":
+        return []
+    targets = version_processes(versions_dir, version)
+    if not targets:
+        return []
+    for pid, _ in targets:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/F"],
+                capture_output=True,
+                timeout=10,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    _wait_processes_gone([pid for pid, _ in targets])
+    return [pid for pid, _ in targets]
+
+
+def _wait_processes_gone(pids: list[int], timeout_ms: int = 4000) -> None:
+    """等进程对象真正退出（DLL 句柄释放）再返回，避免 taskkill 异步导致删除抢跑。"""
+    if sys.platform != "win32" or not pids:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    desired = 0x00100000 | 0x1000
+    handles = [h for h in (k32.OpenProcess(desired, False, pid) for pid in pids) if h]
+    for handle in handles:
+        k32.WaitForSingleObject(handle, timeout_ms)
+        k32.CloseHandle(handle)
 
 
 def _list_php_cgi() -> list[tuple[int, str]]:

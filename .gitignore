@@ -25,3 +25,6 @@ dist/
 
 # 离屏截图产物
 shots/
+
+# 本地工具缓存
+.workbuddy/

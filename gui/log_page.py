@@ -106,7 +106,7 @@ class LogPage(QWidget):
         self.header.add_action(reload_btn)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(10)
         layout.addWidget(self.header)
         layout.addLayout(controls)

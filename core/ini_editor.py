@@ -200,6 +200,46 @@ class IniEditor:
 
         self._update(version, apply)
 
+    def set_extensions(self, version: str, states: dict[str, bool]) -> Path | None:
+        """一次性写入多个扩展开关，只生成一个备份文件，返回备份路径。
+
+        逐个调用 set_extension 会在同一秒内反复覆盖同一个 *.bak-时间戳 文件，
+        最终备份不再是改动前的原始内容。PHP 页「保存修改并重启 FastCGI」一次
+        提交全部开关，在这里合并成一次读写。
+        """
+        known = {e.name.lower(): e.name for e in EXTENSIONS}
+        desired = {
+            known[k.lower()]: bool(v) for k, v in states.items() if k.lower() in known
+        }
+        if not desired:
+            return None
+
+        def apply(lines: list[str]) -> list[str]:
+            ext_dir_ok = any(
+                (m := _INI_KEY_RE.match(s)) and m.group(1).lower() == "extension_dir"
+                for s in lines
+            )
+            out: list[str] = []
+            done: set[str] = set()
+            for line in lines:
+                s = line.strip()
+                m = _EXT_RE.match(s) if not s.startswith("#") else None
+                if m and m.group(1).lower() in {n.lower() for n in desired}:
+                    name = known[m.group(1).lower()]
+                    out.append(f"extension={name}" if desired[name] else f";extension={name}")
+                    done.add(name)
+                    continue
+                out.append(line)
+            for name, enabled in desired.items():
+                if enabled and name not in done:
+                    out.append(f"extension={name}")
+            if any(desired.values()) and not ext_dir_ok:
+                out.insert(0, 'extension_dir = "ext"')
+            return out
+
+        lines = self.read(version).splitlines()
+        return self.save(version, "\n".join(apply(lines)) + "\n")
+
     # ---------- 运行时信息 ----------
 
     def runtime_modules(self, version: str) -> list[str] | None:

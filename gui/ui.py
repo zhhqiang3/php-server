@@ -43,6 +43,7 @@ def build_stylesheet(dark: bool) -> str:
     card_bg = "#2b2b2b" if dark else "#fafafa"
     card_title = "#f0f0f0" if dark else "#1c1c1c"
     input_bg = "#252525" if dark else "#ffffff"
+    win_bg = "#1e1e1e" if dark else "#f2f3f5"
     sel_bg = "rgba(63,146,217,0.30)" if dark else "rgba(47,111,181,0.18)"
     accent_bg = "rgba(63,146,217,0.16)" if dark else "rgba(47,111,181,0.10)"
     muted_bg = "rgba(139,139,139,0.14)" if dark else "rgba(122,122,122,0.12)"
@@ -120,6 +121,24 @@ def build_stylesheet(dark: bool) -> str:
         color: {accent};
     }}
 
+    /* 状态栏左下角的 PHP 版本选择器：平时像纯文本，悬停才提示可点 */
+    QPushButton#statusPhp {{
+        background: transparent;
+        border: none;
+        padding: 2px 4px;
+        min-height: 16px;
+        color: {muted};
+        text-align: left;
+        font-weight: 500;
+    }}
+    QPushButton#statusPhp:hover {{
+        color: {accent};
+        background: {hover_bg};
+    }}
+    QPushButton#statusPhp:pressed {{
+        color: {accent_hover};
+    }}
+
     QPushButton[state="on"] {{
         background: {on_bg};
         border: 1px solid {on_border};
@@ -166,6 +185,34 @@ def build_stylesheet(dark: bool) -> str:
         border: 1px solid {line};
         border-radius: 4px;
         top: -1px;
+    }}
+    /* 主页签栏（设计稿 index：独立条 44px 高、左右 16px 留白、
+       药丸 28px 高上下各 8px、tab 内边距 16px/4px、间隔 4px、圆角 8px）。
+       条底色由 main.py 的 #tabStrip 容器铺满整行，pane 用窗口色盖回内容区。
+       注意：Qt 会忽略 QTabBar 自身的 padding/margin，左右与上下留白必须写在
+       QTabBar::tab 的 margin 上（first 只加左边，避免每个 tab 都缩进）。 */
+    QWidget#tabStrip {{
+        background: {input_bg};
+    }}
+    QTabWidget#mainTabs::pane {{
+        background: {win_bg};
+        border: none;
+        border-radius: 0;
+        top: 0;
+    }}
+    QTabWidget#mainTabs QTabBar {{
+        background: transparent;
+    }}
+    QTabWidget#mainTabs QTabBar::tab {{
+        padding: 4px 16px;
+        min-height: 18px;
+        border-radius: 8px;
+        margin-top: 8px;
+        margin-bottom: 8px;
+        margin-right: 4px;
+    }}
+    QTabWidget#mainTabs QTabBar::tab:first {{
+        margin-left: 16px;
     }}
     QTabBar::tab {{
         padding: 5px 16px;

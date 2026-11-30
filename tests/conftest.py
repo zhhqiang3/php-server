@@ -35,6 +35,7 @@ def sandbox(tmp_path, monkeypatch):
     import core.log_manager as log_manager
     import core.nginx_manager as nginx_manager
     import core.cgi_manager as cgi_manager
+    import core.version_pruner as version_pruner
 
     modules = [
         php_manager,
@@ -44,9 +45,14 @@ def sandbox(tmp_path, monkeypatch):
         log_manager,
         nginx_manager,
         cgi_manager,
+        version_pruner,
     ]
     for mod in modules:
         importlib.reload(mod)
+
+    # restart_all() 会调 cleanup_stale() 清孤儿进程；测试里绝不能让它
+    # 枚举并 taskkill 真机上正在跑的 php-cgi。用例需要时自行覆盖这个桩。
+    monkeypatch.setattr(cgi_manager, "_list_php_cgi", lambda: [])
 
     # GUI 模块引用了 core 类，一并 reload 让它们绑定到新类
     import gui.appearance as gui_appearance
