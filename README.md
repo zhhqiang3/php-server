@@ -1,4 +1,6 @@
-# PHP / Nginx 管理器
+# 岚栈 LanStack — Windows PHP / Nginx 管理器
+
+> 一键启停，双擎可视。
 
 Windows 桌面工具，用 PyQt6 管理多版本 PHP、本地 Nginx 站点和 hosts。
 

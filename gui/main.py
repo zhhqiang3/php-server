@@ -1,4 +1,4 @@
-"""PHP / Nginx 管理器主窗口。"""
+"""岚栈 LanStack — Windows PHP / Nginx 管理器主窗口。"""
 
 from __future__ import annotations
 
@@ -10,9 +10,11 @@ if not getattr(sys, "frozen", False):  # 打包后的 exe 不需要 sys.path 处
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QApplication,
+    QLabel,
     QMainWindow,
     QMenu,
     QStatusBar,
@@ -39,7 +41,7 @@ from gui.site_page import SitePage
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("PHP / Nginx 管理器")
+        self.setWindowTitle("岚栈 LanStack — Windows PHP / Nginx 管理器")
         self.resize(1080, 720)
         self._set_app_icon()
 
@@ -120,6 +122,15 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_path)))
 
     def _build_menus(self) -> None:
+        # 菜单栏左侧品牌区：岚栈 LanStack · 副标题 · slogan
+        brand = QLabel(
+            "<span style='font-weight:600'>岚栈 LanStack</span>"
+            "&nbsp;&nbsp;<span style='color:#8b8b8b'>Windows PHP / Nginx 管理器</span>"
+            "&nbsp;&nbsp;<span style='color:#8b8b8b'>一键启停，双擎可视。</span>"
+        )
+        brand.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.menuBar().setCornerWidget(brand, Qt.Corner.TopLeftCorner)
+
         quit_action = QAction("退出", self)
         quit_action.triggered.connect(self.close)
         file_menu = self.menuBar().addMenu("文件")
@@ -191,7 +202,7 @@ def main() -> None:
         # 设置独立 AppUserModelID 后才会用窗口自己的 icon.ico
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("zhhqiang3.php-server")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("zhhqiang3.lanstack")
     app = QApplication(sys.argv)
     apply_appearance(app)
     win = MainWindow()
