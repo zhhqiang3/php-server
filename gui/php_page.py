@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 
 from core.ini_editor import EXTENSIONS, IniEditor
 from core.php_manager import PHPManager
-from gui.ui import PageHeader, danger, primary
+from gui.ui import PageHeader, badge, card_panel, danger, primary
 from gui.widgets import DownloadBar, DownloadTask
 
 
@@ -34,13 +34,20 @@ class PhpPage(QWidget):
         self.editor = IniEditor()
         self._modules_cache: dict[str, list[str]] = {}
 
-        # --- 已安装 ---
-        self.list = QTableWidget(0, 2)
-        self.list.setHorizontalHeaderLabels(["版本", "php.ini"])
-        self.list.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # --- 已安装（上半区：版本表格） ---
+        self.list = QTableWidget(0, 4)
+        self.list.setHorizontalHeaderLabels(["版本", "状态", "安装目录", "php.ini"])
+        self.list.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.list.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.list.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.list.verticalHeader().setVisible(False)
         self.list.currentCellChanged.connect(lambda *_: self._load_detail())
         # 双击行 -> 打开该版本的 php.ini（doubleClicked 带 QModelIndex，要忽略）
         self.list.doubleClicked.connect(lambda _index: self.view_ini())
@@ -53,14 +60,13 @@ class PhpPage(QWidget):
         ini_btn.clicked.connect(self.view_ini)
         remove_btn = danger("删除所选版本")
         remove_btn.clicked.connect(self.remove)
-        refresh_btn = QPushButton("刷新")
-        refresh_btn.clicked.connect(self.refresh)
         actions = QHBoxLayout()
+        actions.setContentsMargins(10, 8, 10, 4)
         actions.setSpacing(8)
         actions.addWidget(remove_btn)
         actions.addStretch(1)
 
-        # --- 下载安装 ---
+        # --- 下载安装（版本卡片内底部） ---
         self.major = QComboBox()
         note = QLabel("从 windows.php.net 下载 NTS x64 包，解压到 data/versions/")
         note.setStyleSheet("color: #888;")
@@ -71,6 +77,7 @@ class PhpPage(QWidget):
         self.download = DownloadBar()
 
         row = QHBoxLayout()
+        row.setContentsMargins(10, 0, 10, 10)
         row.setSpacing(8)
         row.addWidget(QLabel("主版本"))
         row.addWidget(self.major)
@@ -78,19 +85,19 @@ class PhpPage(QWidget):
         row.addWidget(all_btn)
         row.addStretch(1)
 
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(10)
-        left_layout.addWidget(self.list, 1)
-        left_layout.addLayout(actions)
-        left_layout.addWidget(note)
-        left_layout.addLayout(row)
-        left_layout.addWidget(self.download)
+        version_card = card_panel()
+        version_layout = QVBoxLayout(version_card)
+        version_layout.setContentsMargins(0, 0, 0, 0)
+        version_layout.setSpacing(0)
+        version_layout.addWidget(self.list, 1)
+        version_layout.addLayout(actions)
+        version_layout.addWidget(note)
+        version_layout.addLayout(row)
+        version_layout.addWidget(self.download)
 
-        # --- 详情 ---
+        # --- 依赖与扩展（下半区：面板带两个子页签） ---
         self.detail_title = QLabel("选择一个版本查看依赖与扩展")
-        self.detail_title.setStyleSheet("font-weight: bold;")
+        self.detail_title.setStyleSheet("font-weight: bold; background: transparent;")
         self.ext_table = QTableWidget(len(EXTENSIONS), 3)
         self.ext_table.setHorizontalHeaderLabels(["扩展", "状态", "说明"])
         self.ext_table.verticalHeader().setVisible(False)
@@ -109,6 +116,7 @@ class PhpPage(QWidget):
         self.modules_info.setWordWrap(True)
         self.modules_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         mods_row = QHBoxLayout()
+        mods_row.setContentsMargins(12, 0, 12, 12)
         mods_row.setSpacing(8)
         mods_row.addWidget(QLabel("运行时模块（php -m）"))
         mods_row.addWidget(self.modules, 1)
@@ -117,23 +125,29 @@ class PhpPage(QWidget):
         self.ini_preview = QLabel("")
         self.ini_preview.setWordWrap(True)
 
-        info_tab = QWidget()
-        info_layout = QVBoxLayout(info_tab)
-        info_layout.setContentsMargins(0, 0, 0, 0)
-        info_layout.setSpacing(10)
-        info_layout.addWidget(self.ext_table, 1)
-        info_layout.addLayout(mods_row)
+        ext_tab = QWidget()
+        ext_layout = QVBoxLayout(ext_tab)
+        ext_layout.setContentsMargins(0, 8, 0, 0)
+        ext_layout.setSpacing(10)
+        ext_layout.addWidget(self.ext_table, 1)
 
-        detail = QWidget()
-        detail_layout = QVBoxLayout(detail)
-        detail_layout.setContentsMargins(0, 0, 0, 0)
-        detail_layout.setSpacing(10)
-        detail_layout.addWidget(self.detail_title)
-        detail_layout.addWidget(info_tab, 1)
+        mods_tab = QWidget()
+        mods_layout = QVBoxLayout(mods_tab)
+        mods_layout.setContentsMargins(0, 8, 0, 0)
+        mods_layout.setSpacing(10)
+        mods_layout.addLayout(mods_row)
+        mods_layout.addStretch(1)
 
-        tabs = QTabWidget()
-        tabs.addTab(left, "版本")
-        tabs.addTab(detail, "依赖与扩展")
+        deps_tabs = QTabWidget()
+        deps_tabs.addTab(ext_tab, "php.ini 扩展")
+        deps_tabs.addTab(mods_tab, "运行时已加载模块")
+
+        deps_card = card_panel()
+        deps_layout = QVBoxLayout(deps_card)
+        deps_layout.setContentsMargins(12, 12, 12, 0)
+        deps_layout.setSpacing(8)
+        deps_layout.addWidget(self.detail_title)
+        deps_layout.addWidget(deps_tabs, 1)
 
         self.header = PageHeader("PHP", "已安装的版本、下载安装与依赖扩展")
         self.header.add_action(self.active)
@@ -144,7 +158,8 @@ class PhpPage(QWidget):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
         layout.addWidget(self.header)
-        layout.addWidget(tabs, 1)
+        layout.addWidget(version_card, 3)
+        layout.addWidget(deps_card, 2)
 
         self.refresh()
 
@@ -153,11 +168,18 @@ class PhpPage(QWidget):
     def refresh(self) -> None:
         selected = self._selected()
         installed = self.mgr.installed()
+        active = self.mgr.active()
         self.list.setRowCount(len(installed))
         for i, version in enumerate(installed):
             self.list.setItem(i, 0, QTableWidgetItem(version))
+            # 状态列：当前使用的版本亮蓝色徽标
+            is_active = version == active
+            self.list.setCellWidget(
+                i, 1, badge("当前使用" if is_active else "已安装", "blue" if is_active else "gray")
+            )
+            self.list.setItem(i, 2, QTableWidgetItem(str(self.mgr.versions_dir / version)))
             ini = self.mgr.ini_path(version)
-            self.list.setItem(i, 1, QTableWidgetItem(ini.name if ini else "—"))
+            self.list.setItem(i, 3, QTableWidgetItem(ini.name if ini else "—"))
         if selected in installed:
             self.list.selectRow(installed.index(selected))
         elif installed:

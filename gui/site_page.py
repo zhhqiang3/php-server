@@ -27,7 +27,7 @@ from core.nginx_manager import NginxManager
 from core.php_manager import PHPManager
 from core.site_manager import SiteManager, cgi_port_for
 from gui.site_dialog import SiteDialog
-from gui.ui import PageHeader, danger, primary
+from gui.ui import PageHeader, card_panel, danger, dot, primary
 
 
 class SitePage(QWidget):
@@ -59,14 +59,23 @@ class SitePage(QWidget):
         open_btn.clicked.connect(self.open_site)
 
         buttons = QHBoxLayout()
+        buttons.setContentsMargins(10, 8, 10, 10)
         buttons.setSpacing(8)
         for b in (edit_btn, open_btn, del_btn):
             buttons.addWidget(b)
         buttons.addStretch(1)
 
-        # --- 站点配置编辑 ---
+        # --- 左栏：站点列表（卡片容器） ---
+        left_card = card_panel()
+        left_layout = QVBoxLayout(left_card)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(0)
+        left_layout.addWidget(self.table, 1)
+        left_layout.addLayout(buttons)
+
+        # --- 右栏：站点配置片段（卡片容器） ---
         self.conf_title = QLabel("站点配置：选择站点后编辑 data/sites/<名>/site.conf")
-        self.conf_title.setStyleSheet("font-weight: bold;")
+        self.conf_title.setStyleSheet("font-weight: bold; background: transparent;")
         self.conf = QTextEdit()
         self.conf.setFontFamily("Consolas")
         self.conf.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
@@ -78,20 +87,21 @@ class SitePage(QWidget):
         test_btn.clicked.connect(self.test_config)
 
         conf_buttons = QHBoxLayout()
+        conf_buttons.setContentsMargins(10, 0, 10, 10)
         conf_buttons.setSpacing(8)
         for b in (save_conf_btn, reload_conf_btn, test_btn):
             conf_buttons.addWidget(b)
         conf_buttons.addStretch(1)
 
-        conf_box = QWidget()
+        conf_box = card_panel()
         conf_layout = QVBoxLayout(conf_box)
-        conf_layout.setContentsMargins(0, 0, 0, 0)
+        conf_layout.setContentsMargins(12, 12, 12, 12)
         conf_layout.setSpacing(10)
         conf_layout.addWidget(self.conf_title)
         conf_layout.addWidget(self.conf, 1)
         conf_layout.addLayout(conf_buttons)
 
-        # --- Nginx / php-cgi 控制 ---
+        # --- 底部控制条：Nginx 与 php-cgi 的状态 + 启停 ---
         self.toggle_btn = primary("启动 Nginx")
         self.toggle_btn.clicked.connect(self.toggle_nginx)
         reload_btn = QPushButton("重载配置")
@@ -99,10 +109,12 @@ class SitePage(QWidget):
         self.cgi_check = QCheckBox("启动时同时拉起 php-cgi")
         self.cgi_check.setChecked(True)
         self.cgi_info = QLabel("php-cgi：未运行")
-        self.cgi_info.setStyleSheet("color: #888;")
+        self.cgi_info.setStyleSheet("color: #888; background: transparent; border: none;")
+        self.nginx_dot = dot("gray", "Nginx 运行状态")
 
         nginx_group = QHBoxLayout()
         nginx_group.setSpacing(8)
+        nginx_group.addWidget(self.nginx_dot)
         nginx_group.addWidget(_group_label("Nginx"))
         nginx_group.addWidget(self.toggle_btn)
         nginx_group.addWidget(reload_btn)
@@ -120,6 +132,7 @@ class SitePage(QWidget):
             cgi_group.addWidget(btn)
 
         controls = QHBoxLayout()
+        controls.setContentsMargins(12, 8, 12, 8)
         controls.setSpacing(16)
         controls.addLayout(nginx_group)
         controls.addWidget(self.cgi_check)
@@ -127,16 +140,11 @@ class SitePage(QWidget):
         controls.addLayout(cgi_group)
         controls.addStretch(1)
         controls.addWidget(self.cgi_info)
-
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(10)
-        left_layout.addWidget(self.table, 1)
-        left_layout.addLayout(buttons)
+        control_bar = card_panel()
+        control_bar.setLayout(controls)
 
         split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(left)
+        split.addWidget(left_card)
         split.addWidget(conf_box)
         split.setSizes([520, 460])
 
@@ -149,7 +157,7 @@ class SitePage(QWidget):
         layout.setSpacing(10)
         layout.addWidget(self.header)
         layout.addWidget(split, 1)
-        layout.addLayout(controls)
+        layout.addWidget(control_bar)
         self.refresh()
 
     # ---------- 列表 ----------
@@ -368,6 +376,11 @@ class SitePage(QWidget):
         from gui.ui import restyle
 
         restyle(self.toggle_btn)
+        # 状态点只在完整构建的页面里存在（测试用手动装配的最小对象）
+        dot_widget = getattr(self, "nginx_dot", None)
+        if dot_widget is not None:
+            dot_widget.setProperty("kind", "green" if running else "gray")
+            restyle(dot_widget)
 
     def reload(self) -> None:
         try:

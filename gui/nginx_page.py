@@ -13,8 +13,20 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from PyQt6.QtWidgets import (  # noqa: E402
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
 from core.nginx_manager import NginxManager
-from gui.ui import PageHeader, danger, primary
+from gui.ui import PageHeader, card_panel, danger, dot, primary
 from gui.widgets import DownloadBar, DownloadTask
 
 
@@ -23,8 +35,8 @@ class NginxPage(QWidget):
         super().__init__()
         self.mgr = NginxManager()
 
-        # --- 安装区（未安装时显示） ---
-        self.install_widget = QWidget()
+        # --- 安装区（未安装时显示：引导安装卡片） ---
+        self.install_widget = card_panel()
         self.version_box = QComboBox()
         self.version_box.setMinimumWidth(160)
         self.load_versions_btn = QPushButton("刷新版本列表")
@@ -32,20 +44,33 @@ class NginxPage(QWidget):
         install_btn = primary("下载并安装")
         install_btn.clicked.connect(self.install)
 
-        install_form = QHBoxLayout(self.install_widget)
+        install_inner = QVBoxLayout(self.install_widget)
+        install_inner.setContentsMargins(12, 12, 12, 12)
+        install_inner.setSpacing(10)
+        install_title = QLabel("尚未安装 Nginx")
+        install_title.setStyleSheet("font-weight: 600; background: transparent; border: none;")
+        install_note = QLabel("从 nginx.org 下载一个 Windows 版安装到 data/nginx/，全程内联进度条。")
+        install_note.setStyleSheet("color: #888; background: transparent; border: none;")
+        install_form = QHBoxLayout()
         install_form.setContentsMargins(0, 0, 0, 0)
         install_form.setSpacing(8)
         install_form.addWidget(QLabel("官网版本"))
         install_form.addWidget(self.version_box, 1)
         install_form.addWidget(self.load_versions_btn)
         install_form.addWidget(install_btn)
+        install_inner.addWidget(install_title)
+        install_inner.addWidget(install_note)
+        install_inner.addLayout(install_form)
 
         # --- 管理区（已安装时显示） ---
         self.manage_widget = QWidget()
         self.state = QLabel()
-        self.state.setStyleSheet("font-weight: bold;")
+        self.state.setStyleSheet(
+            "font-size: 13pt; font-weight: 600; background: transparent; border: none;"
+        )
+        self.state_dot = dot("gray", "Nginx 运行状态")
         self.path_label = QLabel(str(self.mgr.prefix))
-        self.path_label.setStyleSheet("color: #888;")
+        self.path_label.setStyleSheet("color: #888; background: transparent; border: none;")
 
         self.toggle_btn = primary("启动")
         self.toggle_btn.clicked.connect(self.toggle_run)
@@ -65,18 +90,62 @@ class NginxPage(QWidget):
         manage_row.addStretch(1)
         manage_row.addWidget(self.uninstall_btn)
 
+        # 站点监听表：server_name / listen / fastcgi_pass
+        self.vhost_table = QTableWidget(0, 3)
+        self.vhost_table.setHorizontalHeaderLabels(
+            ["server_name", "listen", "upstream (fastcgi_pass)"]
+        )
+        self.vhost_table.verticalHeader().setVisible(False)
+        self.vhost_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.vhost_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.vhost_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.vhost_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.vhost_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.vhost_table.setMaximumHeight(150)
+
+        vhost_title = QLabel("站点监听")
+        vhost_title.setStyleSheet("font-weight: 600; background: transparent; border: none;")
+        vhost_hint = QLabel("来自各站点的 site.conf 片段；站点增删改后自动重载 Nginx")
+        vhost_hint.setStyleSheet("color: #888; background: transparent; border: none;")
+
         manage_layout = QVBoxLayout(self.manage_widget)
         manage_layout.setContentsMargins(0, 0, 0, 0)
         manage_layout.setSpacing(10)
-        manage_layout.addWidget(self.state)
+        state_row = QHBoxLayout()
+        state_row.setSpacing(10)
+        state_row.addWidget(self.state_dot)
+        state_row.addWidget(self.state)
+        state_row.addStretch(1)
+        manage_layout.addLayout(state_row)
         manage_layout.addWidget(self.path_label)
         manage_layout.addLayout(manage_row)
+        manage_layout.addWidget(vhost_title)
+        manage_layout.addWidget(self.vhost_table)
+        manage_layout.addWidget(vhost_hint)
+
+        status_card = card_panel()
+        status_layout = QVBoxLayout(status_card)
+        status_layout.setContentsMargins(14, 12, 14, 12)
+        status_layout.setSpacing(10)
+        status_layout.addWidget(self.manage_widget)
+        status_layout.addStretch(1)
 
         self.download = DownloadBar()
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setFontFamily("Consolas")
         self.log.setPlaceholderText("nginx -v / -t、启动错误等输出会显示在这里")
+
+        events_title = QLabel("最近事件")
+        events_title.setStyleSheet("font-weight: 600; background: transparent; border: none;")
+        events_card = card_panel()
+        events_layout = QVBoxLayout(events_card)
+        events_layout.setContentsMargins(12, 12, 12, 12)
+        events_layout.setSpacing(8)
+        events_layout.addWidget(events_title)
+        events_layout.addWidget(self.log, 1)
 
         self.header = PageHeader("Nginx", "从官网下载一个 Windows 版并管理它的运行")
 
@@ -85,9 +154,9 @@ class NginxPage(QWidget):
         layout.setSpacing(10)
         layout.addWidget(self.header)
         layout.addWidget(self.install_widget)
-        layout.addWidget(self.manage_widget)
+        layout.addWidget(status_card, 1)
         layout.addWidget(self.download)
-        layout.addWidget(self.log, 1)
+        layout.addWidget(events_card, 1)
 
         self.refresh()
 
@@ -104,8 +173,42 @@ class NginxPage(QWidget):
         running = self.mgr.running()
         state = "运行中" if running else "未运行"
         self.state.setText(f"已安装 Nginx {version}    {state}")
+        self.state_dot.setProperty("kind", "green" if running else "gray")
+        from gui.ui import restyle
+
+        restyle(self.state_dot)
         self._update_toggle_btn(running)
         self.header.set_subtitle(f"Nginx {version} · {state}")
+        self._load_vhosts()
+
+    def _load_vhosts(self) -> None:
+        """把各站点片段里的 server_name / listen / fastcgi_pass 汇总成监听表。"""
+        try:
+            from core.site_manager import SiteManager, cgi_port_for
+
+            rows = [
+                (
+                    s.get("host", ""),
+                    str(s.get("port", "")),
+                    f"127.0.0.1:{cgi_port_for(s, self.php_stub())}",
+                )
+                for s in SiteManager().list_sites()
+            ]
+        except Exception:  # noqa: BLE001 — 站点信息读不到就留空表
+            rows = []
+        self.vhost_table.setRowCount(len(rows))
+        for i, (host, port, upstream) in enumerate(rows):
+            self.vhost_table.setItem(i, 0, QTableWidgetItem(host))
+            self.vhost_table.setItem(i, 1, QTableWidgetItem(port))
+            self.vhost_table.setItem(i, 2, QTableWidgetItem(upstream))
+
+    def php_stub(self):
+        """fastcgi 端口换算需要的 PHPManager；懒加载避免循环依赖。"""
+        if not hasattr(self, "_php_stub_cache"):
+            from core.php_manager import PHPManager
+
+            self._php_stub_cache = PHPManager()
+        return self._php_stub_cache
 
     def _update_toggle_btn(self, running: bool) -> None:
         """启动/停止共用一个按钮，按状态切换文案与样式。"""

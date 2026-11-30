@@ -21,11 +21,33 @@ from PyQt6.QtWidgets import (
 
 from core.ini_editor import COMMON_SETTINGS, EXTENSIONS, IniEditor, Setting
 from core.php_manager import PHPManager
-from gui.ui import PageHeader, Switch, primary
+from gui.ui import PageHeader, Switch, primary, section_title
 
 _HIGHLIGHT = QTextCharFormat()
 _HIGHLIGHT.setBackground(QColor(255, 200, 0, 90))
 _HIGHLIGHT.setForeground(QColor(0, 0, 0))
+
+# 常用设置的分组（设计稿：资源与上传 / 显示与区域 / 性能）
+_SETTING_GROUP: dict[str, str] = {
+    "memory_limit": "资源与上传",
+    "upload_max_filesize": "资源与上传",
+    "post_max_size": "资源与上传",
+    "max_execution_time": "资源与上传",
+    "max_input_vars": "资源与上传",
+    "file_uploads": "资源与上传",
+    "date.timezone": "显示与区域",
+    "display_errors": "显示与区域",
+    "error_reporting": "显示与区域",
+    "log_errors": "显示与区域",
+    "default_charset": "显示与区域",
+    "short_open_tag": "显示与区域",
+    "expose_php": "显示与区域",
+    "output_buffering": "显示与区域",
+    "allow_url_fopen": "显示与区域",
+    "cgi.fix_pathinfo": "显示与区域",
+    "opcache.enable": "性能",
+}
+_GROUP_ORDER = ("资源与上传", "显示与区域", "性能")
 
 
 class _SettingRow:
@@ -115,26 +137,41 @@ class IniPage(QWidget):
         self.header.set_subtitle(f"正在编辑 PHP {version} 的 php.ini")
 
     def _build_common_tab(self) -> QWidget:
-        form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(10)
+        # 按设计稿分组渲染：组标题（灰色小字）+ 该组的行
+        groups: dict[str, list] = {name: [] for name in _GROUP_ORDER}
         for setting in COMMON_SETTINGS:
-            row = _SettingRow(setting)
-            self._rows[setting.key] = row
-            wrap = QWidget()
-            line = QHBoxLayout(wrap)
-            line.setContentsMargins(0, 0, 0, 0)
-            line.setSpacing(10)
-            line.addWidget(row.box, 0)
-            if setting.hint:
-                hint = QLabel(setting.hint)
-                hint.setStyleSheet("color: #888;")
-                line.addWidget(hint, 1)
-            else:
-                line.addStretch(1)
-            form.addRow(setting.label, wrap)
+            groups.setdefault(_SETTING_GROUP.get(setting.key, "其他"), []).append(setting)
+
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(16, 16, 16, 16)
+        content_layout.setSpacing(14)
+
+        for group_name, settings in groups.items():
+            if not settings:
+                continue
+            content_layout.addWidget(section_title(group_name))
+            form = QFormLayout()
+            form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
+            form.setHorizontalSpacing(18)
+            form.setVerticalSpacing(10)
+            for setting in settings:
+                row = _SettingRow(setting)
+                self._rows[setting.key] = row
+                wrap = QWidget()
+                line = QHBoxLayout(wrap)
+                line.setContentsMargins(0, 0, 0, 0)
+                line.setSpacing(10)
+                line.addWidget(row.box, 0)
+                if setting.hint:
+                    hint = QLabel(setting.hint)
+                    hint.setStyleSheet("color: #888;")
+                    line.addWidget(hint, 1)
+                else:
+                    line.addStretch(1)
+                form.addRow(setting.label, wrap)
+            content_layout.addLayout(form)
 
         save_btn = primary("保存常用设置")
         save_btn.clicked.connect(self.save_common)
@@ -145,11 +182,6 @@ class IniPage(QWidget):
         buttons.addWidget(save_btn)
         buttons.addWidget(reset_btn)
         buttons.addStretch(1)
-
-        content = QWidget()
-        content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(16, 16, 16, 16)
-        content_layout.addLayout(form)
         content_layout.addSpacing(8)
         content_layout.addLayout(buttons)
         content_layout.addStretch(1)

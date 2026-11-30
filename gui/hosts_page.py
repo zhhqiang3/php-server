@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.hosts_manager import HostsManager
-from gui.ui import PageHeader, danger, primary
+from gui.ui import PageHeader, banner, card_panel, danger, primary
 
 
 class HostsPage(QWidget):
@@ -27,6 +27,7 @@ class HostsPage(QWidget):
         self.ip = QLineEdit("127.0.0.1")
         self.ip.setMaximumWidth(140)
         self.host = QLineEdit()
+        self.host.setPlaceholderText("example.local")
         self.list = QListWidget()
         self.raw = QTextEdit()
         self.raw.setReadOnly(True)
@@ -39,28 +40,52 @@ class HostsPage(QWidget):
         refresh_btn = QPushButton("刷新")
         refresh_btn.clicked.connect(self.refresh)
 
+        # 权限横幅：非管理员运行时写入 hosts 会失败（设计稿约定用横幅不用弹窗）
+        self.permission_banner = banner(
+            "写入 hosts 需要管理员权限。当前未以管理员身份运行，新增/删除记录可能失败。",
+            "warning",
+        )
+        self.permission_banner.setVisible(not _is_admin())
+
+        # 手动添加记录卡片
         form = QHBoxLayout()
+        form.setContentsMargins(12, 10, 12, 12)
         form.setSpacing(8)
         form.addWidget(QLabel("IP"))
         form.addWidget(self.ip)
         form.addWidget(QLabel("域名"))
         form.addWidget(self.host, 1)
         form.addWidget(add_btn)
-        form.addWidget(del_btn)
+        add_card = card_panel()
+        add_card.setLayout(form)
 
+        # 记录列表卡片（列表 + 原始内容上下分）
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(self.list)
         split.addWidget(self.raw)
+        list_card = card_panel()
+        list_layout = QVBoxLayout(list_card)
+        list_layout.setContentsMargins(12, 12, 12, 12)
+        list_layout.setSpacing(8)
+        list_title = QLabel("维护的记录")
+        list_title.setStyleSheet("font-weight: 600; background: transparent; border: none;")
+        list_hint = QLabel("位于 hosts 的 # BEGIN php-server 标记段内；删除站点时会自动清理对应 .local 记录")
+        list_hint.setStyleSheet("color: #888; background: transparent; border: none;")
+        list_layout.addWidget(list_title)
+        list_layout.addWidget(split, 1)
+        list_layout.addWidget(list_hint)
 
         self.header = PageHeader("Hosts", "系统 hosts 中由本工具管理的域名记录")
         self.header.add_action(refresh_btn)
+        self.header.add_action(del_btn)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
         layout.addWidget(self.header)
-        layout.addLayout(form)
-        layout.addWidget(split, 1)
+        layout.addWidget(self.permission_banner)
+        layout.addWidget(list_card, 1)
+        layout.addWidget(add_card)
         self.refresh()
 
     def refresh(self) -> None:
@@ -92,3 +117,13 @@ class HostsPage(QWidget):
             QMessageBox.critical(self, "删除失败", str(exc))
             return
         self.refresh()
+
+
+def _is_admin() -> bool:
+    """当前进程是否以管理员身份运行（写入 hosts 需要管理员权限）。"""
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001 — 非 Windows 或查询失败时按无权限处理
+        return False

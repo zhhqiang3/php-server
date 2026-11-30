@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 
 from core.log_manager import LogFile, nginx_logs, php_log_hint, php_logs
 from core.php_manager import PHPManager
-from gui.ui import PageHeader, danger
+from gui.ui import PageHeader, card_panel, danger
 
 
 class LogPage(QWidget):
@@ -53,7 +53,7 @@ class LogPage(QWidget):
         copy_btn.clicked.connect(self.copy_all)
 
         self.hint = QLabel("")
-        self.hint.setStyleSheet("color: #b58900;")
+        self.hint.setStyleSheet("color: #b58900; background: transparent; border: none;")
         self.hint.setWordWrap(True)
         self.hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
@@ -61,6 +61,8 @@ class LogPage(QWidget):
         self.text.setReadOnly(True)
         self.text.setFontFamily("Consolas")
         self.text.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self.count_label = QLabel("")
+        self.count_label.setStyleSheet("color: #888; background: transparent; border: none;")
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -76,6 +78,18 @@ class LogPage(QWidget):
         for b in (open_btn, clear_btn, copy_btn):
             controls.addWidget(b)
 
+        terminal_card = card_panel()
+        terminal_layout = QVBoxLayout(terminal_card)
+        terminal_layout.setContentsMargins(12, 12, 12, 12)
+        terminal_layout.setSpacing(8)
+        terminal_layout.addLayout(top)
+        terminal_layout.addWidget(self.text, 1)
+        bottom_row = QHBoxLayout()
+        bottom_row.addWidget(self.count_label)
+        bottom_row.addStretch(1)
+        bottom_row.addWidget(self.hint)
+        terminal_layout.addLayout(bottom_row)
+
         self.header = PageHeader("日志", "Nginx 与 PHP 的运行日志")
         self.header.add_action(reload_btn)
 
@@ -83,10 +97,8 @@ class LogPage(QWidget):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
         layout.addWidget(self.header)
-        layout.addLayout(top)
         layout.addLayout(controls)
-        layout.addWidget(self.hint)
-        layout.addWidget(self.text, 1)
+        layout.addWidget(terminal_card, 1)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.load)
@@ -130,7 +142,7 @@ class LogPage(QWidget):
         log = self._current()
         if log is None:
             return
-        self.text.setPlainText(log.read())
+        self._render_colored(log.read())
         # 跟随滚动到底部（仅当用户本来就在底部附近）
         sb = self.text.verticalScrollBar()
         at_bottom = sb.value() >= sb.maximum() - 40
@@ -138,6 +150,33 @@ class LogPage(QWidget):
             sb.setValue(sb.maximum())
         hint = php_log_hint(self.php.active()) if log.label.startswith("PHP") else ""
         self.hint.setText(hint or "")
+        lines = [ln for ln in self.text.toPlainText().splitlines() if ln.strip()]
+        self.count_label.setText(f"{log.label} · {len(lines)} 行")
+
+    def _render_colored(self, raw: str) -> None:
+        """按行着色渲染：错误红、警告黄，其余用默认文字色（设计稿日志页样式）。"""
+        import html
+        import re
+
+        from PyQt6.QtGui import QPalette
+
+        default = self.text.palette().color(QPalette.ColorRole.Text).name()
+        error_color = "#e06c6c"
+        warn_color = "#e5b567"
+        error_re = re.compile(r"\b(error|critical|emerg|fail)|错误|失败", re.IGNORECASE)
+        warn_re = re.compile(r"\b(warn|deprecated)|警告", re.IGNORECASE)
+
+        parts = []
+        for line in raw.splitlines():
+            escaped = html.escape(line, quote=False)
+            if error_re.search(line):
+                color = error_color
+            elif warn_re.search(line):
+                color = warn_color
+            else:
+                color = default
+            parts.append(f'<span style="color:{color};">{escaped}</span>')
+        self.text.setHtml("<br>".join(parts) or "&nbsp;")
 
     def _restart_timer(self) -> None:
         if self.follow.isChecked():

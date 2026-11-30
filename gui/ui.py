@@ -41,6 +41,11 @@ def build_stylesheet(dark: bool) -> str:
     on_hover = "rgba(46,204,113,0.26)" if dark else "rgba(39,174,96,0.22)"
     card_bg = "#2b2b2b" if dark else "#fafafa"
     card_title = "#f0f0f0" if dark else "#1c1c1c"
+    input_bg = "#252525" if dark else "#ffffff"
+    sel_bg = "rgba(63,146,217,0.30)" if dark else "rgba(47,111,181,0.18)"
+    accent_bg = "rgba(63,146,217,0.16)" if dark else "rgba(47,111,181,0.10)"
+    muted_bg = "rgba(139,139,139,0.14)" if dark else "rgba(122,122,122,0.12)"
+    warning = "#e5b567" if dark else "#b7791f"
 
     return f"""
     QPushButton {{
@@ -182,7 +187,165 @@ def build_stylesheet(dark: bool) -> str:
         border: 1px solid {line};
         padding: 4px;
     }}
+
+    /* ---------- 表格：工程控制台风格 ---------- */
+    QTableWidget, QTableCornerButton::section {{
+        background: {card_bg};
+        border: none;
+    }}
+    QTableWidget {{
+        alternate-background-color: transparent;
+        gridline-color: {line};
+        selection-background-color: {sel_bg};
+        selection-color: {card_title};
+    }}
+    QHeaderView {{ background: {card_bg}; border: none; }}
+    QHeaderView::section {{
+        background: {card_bg};
+        color: {muted};
+        border: none;
+        border-bottom: 1px solid {line};
+        padding: 5px 8px;
+        font-weight: 600;
+    }}
+    QTableWidget::item {{ padding: 3px 6px; }}
+    QTableWidget::item:selected {{ background: {sel_bg}; }}
+
+    QListWidget {{
+        background: {card_bg};
+        border: 1px solid {line};
+        border-radius: 6px;
+    }}
+    QListWidget::item {{ padding: 5px 8px; }}
+    QListWidget::item:selected {{ background: {sel_bg}; color: {card_title}; }}
+
+    /* ---------- 输入控件 ---------- */
+    QLineEdit, QSpinBox, QComboBox, QPlainTextEdit {{
+        background: {input_bg};
+        border: 1px solid {line};
+        border-radius: 4px;
+        padding: 4px 8px;
+        selection-background-color: {sel_bg};
+    }}
+    QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{
+        border-color: {accent};
+    }}
+    QComboBox::drop-down {{ border: none; width: 20px; }}
+    QComboBox QAbstractItemView {{
+        background: {card_bg};
+        border: 1px solid {line};
+        selection-background-color: {sel_bg};
+    }}
+
+    QTextEdit {{
+        background: {input_bg};
+        border: 1px solid {line};
+        border-radius: 6px;
+        selection-background-color: {sel_bg};
+    }}
+
+    QProgressBar {{
+        background: {input_bg};
+        border: 1px solid {line};
+        border-radius: 6px;
+        text-align: center;
+        color: {card_title};
+        min-height: 18px;
+    }}
+    QProgressBar::chunk {{
+        background: {accent};
+        border-radius: 5px;
+    }}
+
+    QStatusBar {{
+        border-top: 1px solid {line};
+        color: {muted};
+    }}
+    QStatusBar::item {{ border: none; }}
+
+    QMenuBar {{
+        background: transparent;
+        border-bottom: 1px solid {line};
+    }}
+    QMenuBar::item {{ padding: 4px 10px; color: {muted}; background: transparent; }}
+    QMenuBar::item:selected {{ color: {card_title}; background: {hover_bg}; }}
+    QMenu {{
+        background: {card_bg};
+        border: 1px solid {line};
+    }}
+    QMenu::item {{ padding: 5px 24px 5px 12px; }}
+    QMenu::item:selected {{ background: {sel_bg}; }}
+
+    QCheckBox {{ spacing: 7px; }}
+    QCheckBox::indicator {{
+        width: 15px; height: 15px;
+        border: 1px solid {line};
+        border-radius: 3px;
+        background: {input_bg};
+    }}
+    QCheckBox::indicator:checked {{
+        background: {accent};
+        border-color: {accent};
+        image: none;
+    }}
+
+    /* ---------- 徽标 / 状态点 / 横幅 ---------- */
+    QLabel[badge="true"] {{
+        border-radius: 9px;
+        padding: 1px 10px;
+        font-size: 8pt;
+        font-weight: 600;
+        background: {muted_bg};
+        color: {muted};
+    }}
+    QLabel[badge="true"][kind="blue"] {{ background: {accent_bg}; color: {accent}; }}
+    QLabel[badge="true"][kind="green"] {{ background: {on_bg}; color: {on_text}; }}
+    QLabel[badge="true"][kind="red"] {{ background: rgba(224,108,108,0.16); color: {danger}; }}
+    QLabel[badge="true"][kind="yellow"] {{ background: rgba(229,181,103,0.16); color: {warning}; }}
+
+    QLabel[dot="true"] {{
+        min-width: 8px; max-width: 8px;
+        min-height: 8px; max-height: 8px;
+        border-radius: 4px;
+        background: {muted};
+    }}
+    QLabel[dot="true"][kind="green"] {{ background: {on_border}; }}
+    QLabel[dot="true"][kind="blue"] {{ background: {accent}; }}
+    QLabel[dot="true"][kind="red"] {{ background: {danger}; }}
+    QLabel[dot="true"][kind="yellow"] {{ background: {warning}; }}
+
+    QFrame[banner="true"] {{
+        border-radius: 6px;
+        padding: 8px 12px;
+    }}
+    QFrame[banner="true"][kind="warning"] {{
+        background: rgba(229,181,103,0.12);
+        border: 1px solid rgba(229,181,103,0.45);
+    }}
+    QFrame[banner="true"][kind="info"] {{
+        background: {accent_bg};
+        border: 1px solid rgba(63,146,217,0.45);
+    }}
+    QLabel[bannerText="true"] {{
+        background: transparent; border: none; color: {card_title};
+    }}
+
+    QLabel[sectionTitle="true"] {{
+        color: {muted};
+        font-size: 8pt;
+        font-weight: 600;
+        letter-spacing: 1px;
+        background: transparent; border: none;
+    }}
+
+    QFrame[cardPanel="true"] {{
+        background: {card_bg};
+        border: 1px solid {line};
+        border-radius: 8px;
+    }}
     """
+
+    # 各 kind 的半透明底色（徽标用）
 
 
 def restyle(widget: QWidget) -> None:
@@ -253,6 +416,12 @@ class Card(QFrame):
         self.title_label = QLabel(title)
         self.title_label.setObjectName("cardTitle")
 
+        self.badge_label = badge("")
+        self.badge_label.setVisible(False)
+
+        self.dot_label = dot("gray")
+        self.dot_label.setVisible(False)
+
         self.body = QLabel("")
         self.body.setObjectName("cardBody")
         self.body.setWordWrap(True)
@@ -266,8 +435,10 @@ class Card(QFrame):
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(12)
         title_row.addWidget(self.title_label)
+        title_row.addWidget(self.badge_label, 0, Qt.AlignmentFlag.AlignVCenter)
         title_row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignTop)
         title_row.addStretch(1)
+        title_row.addWidget(self.dot_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 12)
@@ -283,6 +454,23 @@ class Card(QFrame):
     def add_action(self, btn: QPushButton) -> QPushButton:
         self.actions_layout.addWidget(btn)
         return btn
+
+    def set_badge(self, text: str, kind: str = "gray") -> None:
+        """标题旁的胶囊徽标；text 为空则隐藏。"""
+        self.badge_label.setText(text)
+        self.badge_label.setProperty("kind", kind)
+        self.badge_label.setVisible(bool(text))
+        restyle(self.badge_label)
+
+    def set_dot(self, kind: str | None, tooltip: str = "") -> None:
+        """右上角状态点；kind=None 隐藏。"""
+        if kind is None:
+            self.dot_label.setVisible(False)
+            return
+        self.dot_label.setProperty("kind", kind)
+        self.dot_label.setToolTip(tooltip)
+        self.dot_label.setVisible(True)
+        restyle(self.dot_label)
 
 
 class PageHeader(QWidget):
@@ -392,3 +580,61 @@ def header_style(dark: bool) -> str:
         border: none;
     }}
     """
+
+
+# ---------- 设计稿组件：徽标 / 状态点 / 横幅 ----------
+
+
+def badge(text: str, kind: str = "gray", tooltip: str = "") -> QLabel:
+    """胶囊徽标：kind = gray / blue / green / red / yellow。"""
+    lbl = QLabel(text)
+    lbl.setProperty("badge", True)
+    lbl.setProperty("kind", kind)
+    if tooltip:
+        lbl.setToolTip(tooltip)
+    return lbl
+
+
+def dot(kind: str = "gray", tooltip: str = "") -> QLabel:
+    """8px 状态点：kind = gray / green / blue / red / yellow。"""
+    lbl = QLabel()
+    lbl.setProperty("dot", True)
+    lbl.setProperty("kind", kind)
+    lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    if tooltip:
+        lbl.setToolTip(tooltip)
+    return lbl
+
+
+def banner(text: str, kind: str = "warning", icon: str = "") -> QFrame:
+    """页面顶部的提示横幅（设计稿约定：权限提示等用横幅，不用弹窗）。"""
+    frame = QFrame()
+    frame.setProperty("banner", True)
+    frame.setProperty("kind", kind)
+
+    icon_lbl = QLabel(icon or ("⚠" if kind == "warning" else "ⓘ"))
+    icon_lbl.setStyleSheet("border: none; background: transparent;")
+    text_lbl = QLabel(text)
+    text_lbl.setProperty("bannerText", True)
+    text_lbl.setWordWrap(True)
+
+    row = QHBoxLayout(frame)
+    row.setContentsMargins(4, 2, 4, 2)
+    row.setSpacing(10)
+    row.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignTop)
+    row.addWidget(text_lbl, 1)
+    return frame
+
+
+def card_panel() -> QFrame:
+    """内容区卡片容器（圆角 8px、1px 描边，不带首页卡片的手型光标）。"""
+    frame = QFrame()
+    frame.setProperty("cardPanel", True)
+    return frame
+
+
+def section_title(text: str) -> QLabel:
+    """区块小标题（大写风格、灰色小字）。"""
+    lbl = QLabel(text)
+    lbl.setProperty("sectionTitle", True)
+    return lbl
