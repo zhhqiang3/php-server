@@ -53,9 +53,9 @@ def test_main_window_builds(qapp, sandbox, fake_php, monkeypatch):
 
     win = MainWindow()
     tabs = win.tabs  # 品牌条入窗后，centralWidget 是包装容器，页签在 win.tabs
-    assert tabs.count() == 7
+    assert tabs.count() == 8
     titles = [tabs.tabText(i) for i in range(tabs.count())]
-    assert titles == ["首页", "站点", "PHP", "php.ini", "Nginx", "Hosts", "日志"]
+    assert titles == ["首页", "站点", "PHP", "php.ini", "Nginx", "Hosts", "日志", "设置"]
 
 
 def test_ini_tab_hidden_by_default(qapp, sandbox, fake_php, monkeypatch):
@@ -164,3 +164,34 @@ def test_status_php_switcher(qapp, sandbox, fake_php, monkeypatch):
     assert win.php_page.mgr.active() == "8.3.36"
     assert "8.3.36" in win._sb_php.text()
     assert "8.3.36" in win.php_page.active.text()
+
+
+def test_settings_tab_replaces_menubar_and_topbar(qapp, sandbox, fake_php, monkeypatch):
+    """去掉顶部菜单栏与品牌描述行后，「设置」作为独立页签位于「日志」之后。"""
+    win = _main_window(sandbox, fake_php, monkeypatch)
+    assert len(win.menuBar().actions()) == 0
+    visible = [win.tabs.tabText(i) for i in range(win.tabs.count()) if win.tabs.isTabVisible(i)]
+    assert visible == ["首页", "站点", "PHP", "Nginx", "Hosts", "日志", "设置"]
+
+    page = win.settings_page
+    win.tabs.setCurrentWidget(page)
+    page._theme_buttons["深色"].click()
+    assert load_config()["ui"]["theme"] == "深色"
+    assert page._theme_buttons["深色"].property("role") == "primary"
+
+    page.set_font_size(10)
+    page._font_inc_btn.click()
+    assert load_config()["ui"]["font_size"] == 11
+    assert page._font_label.text() == "11 pt"
+
+    page._font_dec_btn.click()
+    assert load_config()["ui"]["font_size"] == 10
+
+    page._font_inc_btn.click()
+    page._font_reset_btn.click()
+    assert load_config()["ui"]["font_size"] == 10
+
+    win.show()
+    assert win.isVisible()
+    page.quit_btn.click()
+    assert not win.isVisible()

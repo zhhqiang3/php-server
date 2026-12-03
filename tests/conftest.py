@@ -36,6 +36,7 @@ def sandbox(tmp_path, monkeypatch):
     import core.nginx_manager as nginx_manager
     import core.cgi_manager as cgi_manager
     import core.version_pruner as version_pruner
+    import core.backup_manager as backup_manager
 
     modules = [
         php_manager,
@@ -46,6 +47,7 @@ def sandbox(tmp_path, monkeypatch):
         nginx_manager,
         cgi_manager,
         version_pruner,
+        backup_manager,
     ]
     for mod in modules:
         importlib.reload(mod)
@@ -62,6 +64,7 @@ def sandbox(tmp_path, monkeypatch):
     import gui.log_page as gui_log
     import gui.nginx_page as gui_nginx
     import gui.php_page as gui_php
+    import gui.settings_page as gui_settings
     import gui.site_dialog as gui_site_dialog
     import gui.site_page as gui_site
     import gui.widgets as gui_widgets
@@ -75,6 +78,7 @@ def sandbox(tmp_path, monkeypatch):
         gui_home,
         gui_hosts,
         gui_log,
+        gui_settings,
         gui_appearance,
         gui_widgets,
     ]

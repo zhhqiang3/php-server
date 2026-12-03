@@ -37,6 +37,7 @@ from gui.ui import (
     badge,
     card_panel,
     danger,
+    ghost,
     mono_chip,
     primary,
     section_title,
@@ -70,7 +71,8 @@ class PhpPage(QWidget):
         self.list.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.list.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.list.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.list.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.list.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self.list.setColumnWidth(5, 112)
         self.list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -86,17 +88,20 @@ class PhpPage(QWidget):
         self.active = QLabel("当前版本：未选择")
         self.active.setStyleSheet("background: transparent; border: none;")
 
-        use_btn = QPushButton("设为当前版本")
+        use_btn = QPushButton("设为当前")
+        use_btn.setToolTip("将所选版本设为当前使用的 PHP")
         use_btn.clicked.connect(self.use)
-        ini_btn = primary("查看配置…", "打开该版本的 php.ini 设置")
+        ini_btn = primary("编辑配置", "打开该版本的 php.ini 设置")
         ini_btn.clicked.connect(self.view_ini)
-        self.remove_btn = danger("删除所选版本")
+        self.remove_btn = danger("删除")
+        self.remove_btn.setToolTip("删除所选 PHP 版本")
         self.remove_btn.clicked.connect(self.remove)
         # --- 版本操作 + 下载安装合并成一条紧凑控制条，给版本表留出高度 ---
         self.major = QComboBox()
-        install_btn = QPushButton("安装该主版本最新版")
+        install_btn = QPushButton("安装新版")
+        install_btn.setToolTip("安装所选主版本的最新补丁版")
         install_btn.clicked.connect(self.install_latest)
-        self.prune_btn = QPushButton("清理旧版本")
+        self.prune_btn = QPushButton("清理旧版")
         self.prune_btn.setToolTip(
             "每个主版本只保留最新补丁版：旧版配置与依赖先继承到新版，再删除旧版"
         )
@@ -130,7 +135,7 @@ class PhpPage(QWidget):
         version_layout.addLayout(controls)
         version_layout.addWidget(self.download)
         version_hint = QLabel(
-            "提示：点击版本号或「设为当前」即可切换版本；双击行打开 php.ini；"
+            "提示：点击版本号或「启用」即可切换版本；双击行打开 php.ini；"
             "每版本独占 fastcgi 端口（8.3→9803、8.4→9804）"
         )
         version_hint.setWordWrap(True)
@@ -194,12 +199,13 @@ class PhpPage(QWidget):
         deps_tabs.addTab(ext_tab, "php.ini 扩展")
         deps_tabs.addTab(mods_tab, "运行时已加载模块 (php -m)")
 
-        refresh_ext_btn = QPushButton("重载配置")
+        refresh_ext_btn = QPushButton("重载")
         refresh_ext_btn.setToolTip("丢弃未保存的改动，重新读取 php.ini")
         refresh_ext_btn.clicked.connect(self.discard_changes)
-        discard_btn = QPushButton("丢弃更改")
+        discard_btn = QPushButton("丢弃")
+        discard_btn.setToolTip("放弃未保存的扩展更改")
         discard_btn.clicked.connect(self.discard_changes)
-        self.save_ext_btn = primary("保存修改并重启 FastCGI")
+        self.save_ext_btn = primary("保存并重启")
         self.save_ext_btn.setToolTip("写入 php.ini（自动备份）并按站点重启全部 php-cgi")
         self.save_ext_btn.clicked.connect(self.save_extensions)
 
@@ -228,9 +234,11 @@ class PhpPage(QWidget):
         # --- 标题栏 ---
         self.header = PageHeader("PHP", "多版本安装、切换与扩展管理及底层进程调配")
         self.header.add_tag("CLI / FastCGI")
-        all_btn = QPushButton("查看全部可下载版本")
+        all_btn = QPushButton("全部版本")
+        all_btn.setToolTip("查看全部可下载的 PHP 版本")
         all_btn.clicked.connect(self.browse_available)
-        add_btn = primary("安装新版本")
+        add_btn = primary("安装新版")
+        add_btn.setToolTip("安装所选主版本的最新补丁版")
         add_btn.clicked.connect(self.install_latest)
         self.header.add_actions([all_btn, add_btn])
 
@@ -302,17 +310,19 @@ class PhpPage(QWidget):
             self.list.setItem(i, 3, QTableWidgetItem(f"{self.mgr.versions_dir / version}{port_chip}"))
             ini = self.mgr.ini_path(version)
             self.list.setItem(i, 4, QTableWidgetItem(ini.name if ini else "—"))
-            # 行内操作：文字刻意不含「查看配置」，避免与页面主按钮混淆
+            # 行内操作：使用紧凑 ghost 按钮，避免在表格列中被裁切
             ops = QWidget()
             ops_row = QHBoxLayout(ops)
-            ops_row.setContentsMargins(4, 0, 4, 0)
-            ops_row.setSpacing(4)
-            cfg_btn = QPushButton("配置")
+            ops_row.setContentsMargins(6, 0, 6, 0)
+            ops_row.setSpacing(6)
+            cfg_btn = ghost("配置")
+            cfg_btn.setFixedWidth(44)
             cfg_btn.setToolTip(f"打开 PHP {version} 的 php.ini")
             cfg_btn.clicked.connect(
                 lambda _checked=False, v=version: self._open_ini_for(v)
             )
-            use_row_btn = QPushButton("设为当前")
+            use_row_btn = ghost("启用")
+            use_row_btn.setFixedWidth(44)
             use_row_btn.setEnabled(not is_active)
             use_row_btn.setToolTip(
                 "当前使用的版本" if is_active else f"切换当前 PHP 为 {version}"

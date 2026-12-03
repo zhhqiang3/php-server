@@ -69,13 +69,13 @@ CASES = {
         app.processEvents()
         print("OK")
     """,
-    "点 PHP「查看配置」按钮": """
+    "点 PHP「编辑配置」按钮": """
         from PyQt6.QtWidgets import QPushButton
         page = win.php_page
         page.refresh()
         page.list.setCurrentCell(0, 0)
-        btn = [b for b in page.findChildren(QPushButton) if "查看配置" in b.text()]
-        assert btn, "找不到查看配置按钮"
+        btn = [b for b in page.findChildren(QPushButton) if "编辑配置" in b.text()]
+        assert btn, "找不到编辑配置按钮"
         btn[0].click()
         app.processEvents()
         assert win.tabs.currentIndex() == win._index_of(win.tabs, win.ini_page)

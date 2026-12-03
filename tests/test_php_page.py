@@ -69,9 +69,9 @@ def test_click_version_number_switches(qapp, sandbox, fake_php, page, stub_windo
     assert page.list.item(active_row, 0).font().bold()
     ops = [
         b for b in page.list.cellWidget(active_row, 5).findChildren(QPushButton)
-        if b.text() == "设为当前"
+        if b.text() == "启用"
     ]
-    assert ops and not ops[0].isEnabled(), "当前版本的「设为当前」应禁用"
+    assert ops and not ops[0].isEnabled(), "当前版本的「启用」应禁用"
 
     # 点其它列只查看扩展，不应误切当前版本
     other_row = next(
@@ -149,7 +149,7 @@ def test_remove_failure_does_not_report_deleted(
 def test_prune_button_noop_when_every_major_is_latest(
     qapp, sandbox, fake_php, page, stub_window
 ):
-    assert page.prune_btn.text() == "清理旧版本"
+    assert page.prune_btn.text() == "清理旧版"
     before = page.mgr.installed()
     page.prune_old_versions()  # 8.3.36 / 8.4.27 分属不同主版本
     assert page.mgr.installed() == before

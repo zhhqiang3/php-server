@@ -64,6 +64,25 @@ class NginxManager:
             seen.setdefault(version, f"https://nginx.org/download/nginx-{version}.zip")
         return sorted(seen.items(), key=lambda kv: _key(kv[0]), reverse=True)
 
+    def latest_stable(self) -> tuple[str, str] | None:
+        """官网当前标注的 Stable version（找不到时退回列表最新版本）。"""
+        text = requests.get(DOWNLOAD_PAGE, timeout=30).text
+        m_sec = re.search(r"Stable\s+version(.*?)(?:<h4|Legacy\s+versions|$)", text, re.IGNORECASE | re.DOTALL)
+        if m_sec:
+            m_ver = _VERSION_RE.search(m_sec.group(1))
+            if m_ver:
+                v = m_ver.group(1)
+                return v, f"https://nginx.org/download/nginx-{v}.zip"
+        seen = sorted(
+            set(_VERSION_RE.findall(text)),
+            key=_key,
+            reverse=True,
+        )
+        if not seen:
+            return None
+        v = seen[0]
+        return v, f"https://nginx.org/download/nginx-{v}.zip"
+
     def install(self, version: str, url: str | None = None, progress=None, cancel=None) -> str:
         """下载官网 Windows 包并解压到 data/nginx（覆盖旧版本文件）。"""
         if self.running():

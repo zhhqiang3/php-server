@@ -26,22 +26,16 @@ from PyQt6.QtWidgets import (
 )
 
 from core import events
-from gui.appearance import (
-    FONT_SIZES,
-    THEMES,
-    apply_appearance,
-    current_font_size,
-    current_theme,
-    save_appearance,
-)
+from gui.appearance import apply_appearance
 from gui.hosts_page import HostsPage
 from gui.home_page import HomePage
 from gui.ini_page import IniPage
 from gui.log_page import LogPage
 from gui.nginx_page import NginxPage
 from gui.php_page import PhpPage
+from gui.settings_page import SettingsPage
 from gui.site_page import SitePage
-from gui.ui import badge, dot, restyle
+from gui.ui import dot, restyle
 
 
 class MainWindow(QMainWindow):
@@ -57,6 +51,7 @@ class MainWindow(QMainWindow):
         self.nginx_page = NginxPage()
         self.hosts_page = HostsPage()
         self.log_page = LogPage()
+        self.settings_page = SettingsPage()
         # 首页要引用各页取状态，最后构造
         self.home_page = HomePage(
             self.site_page, self.php_page, self.nginx_page, self.hosts_page, self.log_page
@@ -72,12 +67,13 @@ class MainWindow(QMainWindow):
         tabs.addTab(self.nginx_page, "Nginx")
         tabs.addTab(self.hosts_page, "Hosts")
         tabs.addTab(self.log_page, "日志")
+        tabs.addTab(self.settings_page, "设置")
         # php.ini 页不直接显示，从 PHP 列表点「查看配置」进入
         tabs.setTabVisible(self._index_of(tabs, self.ini_page), False)
         tabs.currentChanged.connect(self._on_tab)
-        self.setCentralWidget(self._wrap_with_topbar(tabs))
-
-        self._build_menus()
+        self.settings_page.quit_requested.connect(self.close)
+        self.settings_page.imported.connect(self._on_imported)
+        self.setCentralWidget(self._wrap_tabs(tabs))
 
         self.setStatusBar(QStatusBar())
         # 状态栏左右分区（设计稿）：左 PHP 版本（可点击切换）+ Nginx 状态点；右端口/回环信息
@@ -125,22 +121,15 @@ class MainWindow(QMainWindow):
                 return i
         return -1
 
-    def _wrap_with_topbar(self, tabs: QTabWidget) -> QWidget:
-        """页签上方插入窗口内品牌条（标题 + 描述）。"""
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self._build_topbar())
-        # 页签条底色容器：铺满整行（QTabBar 本身只有页签那么宽，铺不出整行）
+    def _wrap_tabs(self, tabs: QTabWidget) -> QWidget:
+        """页签条底色容器：铺满整行（QTabBar 本身只有页签那么宽，铺不出整行）。"""
         strip = QWidget()
         strip.setObjectName("tabStrip")
         strip_layout = QVBoxLayout(strip)
         strip_layout.setContentsMargins(0, 0, 0, 0)
         strip_layout.setSpacing(0)
         strip_layout.addWidget(tabs)
-        layout.addWidget(strip, 1)
-        return container
+        return strip
 
     def show_ini(self, version: str) -> None:
         """打开 php.ini 配置页并定位到指定版本。"""
@@ -185,73 +174,23 @@ class MainWindow(QMainWindow):
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
 
-    def _build_menus(self) -> None:
-        quit_action = QAction("退出", self)
-        quit_action.triggered.connect(self.close)
-        file_menu = self.menuBar().addMenu("文件")
-        file_menu.addAction(quit_action)
-
-        # 设置菜单：主题单选 + 字体大小单选
-        settings_menu = self.menuBar().addMenu("设置")
-
-        theme_menu = QMenu("主题", self)
-        self._theme_actions = []
-        current = current_theme()
-        for name in THEMES:
-            action = QAction(name, self, checkable=True)
-            action.setChecked(name == current)
-            action.triggered.connect(lambda checked, n=name: self._set_theme(n))
-            theme_menu.addAction(action)
-            self._theme_actions.append(action)
-        settings_menu.addMenu(theme_menu)
-
-        font_menu = QMenu("字体大小", self)
-        self._font_actions = []
-        size_now = current_font_size()
-        for size in FONT_SIZES:
-            action = QAction(f"{size} pt", self, checkable=True)
-            action.setChecked(size == size_now)
-            action.triggered.connect(lambda checked, s=size: self._set_font_size(s))
-            font_menu.addAction(action)
-            self._font_actions.append(action)
-        settings_menu.addMenu(font_menu)
-
-    def _build_topbar(self) -> QWidget:
-        """窗口内顶部品牌条：标题 + 描述 + slogan（右侧服务就绪徽标）。
-
-        Windows 下菜单栏角标容易被原生菜单挤压/裁切，品牌信息放进窗口体内更稳。
-        """
-        title = QLabel("岚栈 LanStack")
-        title.setStyleSheet(
-            "font-size: 17px; font-weight: 700; background: transparent; border: none;"
-        )
-        desc = QLabel("Windows PHP / Nginx 管理器")
-        desc.setStyleSheet("color: #8b8b8b; background: transparent; border: none;")
-        slogan = QLabel("一键启停，双擎可视。")
-        slogan.setStyleSheet("color: #8b8b8b; background: transparent; border: none;")
-
-        bar = QWidget()
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 10, 16, 0)
-        row.setSpacing(10)
-        row.addWidget(title)
-        row.addWidget(desc)
-        row.addWidget(slogan)
-        row.addStretch(1)
-        row.addWidget(badge("● 服务就绪", "green"))
-        return bar
-
     def _set_theme(self, name: str) -> None:
-        save_appearance(name, current_font_size())
-        for action in self._theme_actions:
-            action.setChecked(action.text() == name)
-        apply_appearance(QApplication.instance())
+        self.settings_page.set_theme(name)
 
     def _set_font_size(self, size: int) -> None:
-        save_appearance(current_theme(), size)
-        for action in self._font_actions:
-            action.setChecked(action.text() == f"{size} pt")
+        self.settings_page.set_font_size(size)
+
+    def _on_imported(self) -> None:
+        """导入配置完成后刷新全局外观与全部页面状态。"""
         apply_appearance(QApplication.instance())
+        self.php_page.refresh()
+        self.site_page.refresh()
+        self.nginx_page.refresh()
+        self.hosts_page.refresh()
+        self.ini_page.refresh()
+        self.settings_page.refresh()
+        self.home_page.refresh()
+        self._sync()
 
     def _on_tab(self, index: int) -> None:
         self._sync()  # 切页签时也立刻校准一次状态栏
@@ -270,6 +209,8 @@ class MainWindow(QMainWindow):
             self.hosts_page.refresh()
         elif widget is self.log_page:
             self.log_page.rescan()
+        elif widget is self.settings_page:
+            self.settings_page.refresh()
 
     def _sync(self) -> None:
         """状态栏统一刷新：只在值变化时写控件，避免 2 秒轮询反复重绘。"""

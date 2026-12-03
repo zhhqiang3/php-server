@@ -120,6 +120,10 @@ def build_stylesheet(dark: bool) -> str:
         border-color: transparent;
         color: {accent};
     }}
+    QPushButton[role="ghost"]:disabled {{
+        color: {muted};
+        background: transparent;
+    }}
 
     /* 状态栏左下角的 PHP 版本选择器：平时像纯文本，悬停才提示可点 */
     QPushButton#statusPhp {{
@@ -213,6 +217,17 @@ def build_stylesheet(dark: bool) -> str:
     }}
     QTabWidget#mainTabs QTabBar::tab:first {{
         margin-left: 16px;
+    }}
+    QPushButton#fontStepBtn {{
+        padding: 4px 0;
+        min-width: 28px;
+        max-width: 28px;
+    }}
+    QFrame[divider="true"] {{
+        border: none;
+        border-top: 1px solid {line};
+        max-height: 1px;
+        background: transparent;
     }}
     QTabBar::tab {{
         padding: 5px 16px;
