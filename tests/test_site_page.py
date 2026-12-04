@@ -280,3 +280,35 @@ def test_apply_changes_skips_reload_when_nginx_stopped(qapp, sandbox, fake_php, 
     page.calls.clear()
     page._apply_changes("站点已添加")
     assert "nginx_reload" not in page.calls
+
+
+def test_sync_conf_fields_updates_root(qapp, sandbox, fake_php, page):
+    _build_ui(page)
+    page.sites.add("s1", "a.local", 8080, str(sandbox / "w1"), "8.3.36")
+    new_root = sandbox / "w2_new"
+    new_root.mkdir()
+    page.sites.update("s1", root=str(new_root))
+    page._sync_conf_fields("s1")
+    text = page.sites.read_conf("s1")
+    assert f"root {new_root.as_posix()};" in text
+
+
+def test_remove_site_keeps_hosts_when_another_site_shares_domain(
+    qapp, sandbox, fake_php, page, hosts_file
+):
+    from core.hosts_manager import HostsManager
+
+    _build_ui(page)
+    page.sites.add("s1", "shared.local", 80, str(sandbox / "w1"), "8.3.36")
+    page.sites.add("s2", "shared.local", 8080, str(sandbox / "w2"), "8.4.27")
+    HostsManager().ensure("127.0.0.1", "shared.local")
+
+    page.refresh()
+    page.table.selectRow(0)
+    page.remove()
+    assert "shared.local" in hosts_file.read_text(encoding="utf-8")
+
+    page.table.selectRow(0)
+    page.remove()
+    assert "shared.local" not in hosts_file.read_text(encoding="utf-8")
+

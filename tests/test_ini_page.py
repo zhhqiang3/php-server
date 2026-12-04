@@ -97,3 +97,20 @@ def test_save_raw_writes_file(qapp, sandbox, fake_php, page):
     page.text.setPlainText("memory_limit = 777M\n")
     page.save_raw()
     assert IniEditor().get_value("8.3.36", "memory_limit") == "777M"
+
+
+def test_save_extensions_batches_into_single_backup(qapp, sandbox, fake_php, page):
+    page.refresh()
+    _select(page, "8.3.36")
+    page._ext_boxes["curl"].setChecked(True)
+    page._ext_boxes["gd"].setChecked(True)
+    page.save_extensions()
+
+    editor = IniEditor()
+    assert {"curl", "gd"}.issubset(editor.enabled_extensions("8.3.36"))
+    backups = list(fake_php["8.3.36"].glob("php.ini.bak-*"))
+    assert len(backups) == 1
+    bak_text = backups[0].read_text(encoding="utf-8")
+    assert not editor.extension_enabled(bak_text, "curl")
+    assert not editor.extension_enabled(bak_text, "gd")
+

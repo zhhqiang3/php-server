@@ -289,3 +289,29 @@ def test_import_dialog_preview_and_default_checkboxes(qapp, sandbox, fake_php):
     assert dlg.overwrite_check.isChecked() is False
     assert "demo" in dlg.summary.toPlainText()
     assert "8.3.36" in dlg.summary.toPlainText()
+
+
+def test_import_restores_hosts_in_ip_then_domain_order(sandbox, fake_php, monkeypatch):
+    """恢复 hosts 时参数顺序必须为 (ip, host)，不能写反。"""
+    import core.backup_manager as bm
+    from core.hosts_manager import HostsManager
+    from core.paths import load_config, save_config
+
+    hosts_file = sandbox / "hosts"
+    hosts_file.write_text("127.0.0.1 localhost\n", encoding="utf-8")
+    cfg = load_config()
+    cfg["hosts"] = {"path": str(hosts_file)}
+    save_config(cfg)
+
+    HostsManager().add("127.0.0.1", "demo.local")
+    zip_path = sandbox / "hosts-backup.zip"
+    bm.export_backup(zip_path)
+
+    # 清空本地 hosts 记录后重新导入
+    hosts_file.write_text("127.0.0.1 localhost\n", encoding="utf-8")
+    assert HostsManager().entries() == []
+
+    report = bm.import_backup(zip_path, restore_hosts=True)
+    assert report["hosts_added"] == ["demo.local"]
+    assert HostsManager().entries() == [("127.0.0.1", "demo.local")]
+

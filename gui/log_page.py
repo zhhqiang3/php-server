@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core import i18n
 from core.log_manager import LogFile, nginx_logs, php_log_hint, php_logs
 from core.php_manager import PHPManager
 from gui.ui import PageHeader, card_panel, danger
@@ -34,24 +35,24 @@ class LogPage(QWidget):
         self.source = QComboBox()
         self.source.setMinimumWidth(260)
         self.source.currentIndexChanged.connect(lambda _i: self.load())
-        reload_btn = QPushButton("重新扫描")
-        reload_btn.clicked.connect(self.rescan)
+        self._reload_btn = QPushButton(i18n.tr("logs.rescan"))
+        self._reload_btn.clicked.connect(self.rescan)
 
-        self.follow = QCheckBox("自动刷新")
+        self.follow = QCheckBox(i18n.tr("logs.auto_refresh"))
         self.follow.setChecked(True)
         self.interval = QSpinBox()
         self.interval.setRange(1, 60)
         self.interval.setValue(2)
-        self.interval.setSuffix(" 秒")
+        self.interval.setSuffix(i18n.tr("logs.sec_suffix"))
         self.interval.valueChanged.connect(self._restart_timer)
         self.follow.toggled.connect(self._restart_timer)
 
-        open_btn = QPushButton("打开所在目录")
-        open_btn.clicked.connect(self.open_dir)
-        clear_btn = danger("清空此日志", "清空后不可恢复")
-        clear_btn.clicked.connect(self.clear_log)
-        copy_btn = QPushButton("复制全部")
-        copy_btn.clicked.connect(self.copy_all)
+        self._open_btn = QPushButton(i18n.tr("logs.open_dir"))
+        self._open_btn.clicked.connect(self.open_dir)
+        self._clear_btn = danger(i18n.tr("logs.clear_log"), i18n.tr("logs.clear_log_tip"))
+        self._clear_btn.clicked.connect(self.clear_log)
+        self._copy_btn = QPushButton(i18n.tr("logs.copy_all"))
+        self._copy_btn.clicked.connect(self.copy_all)
 
         self.hint = QLabel("")
         self.hint.setStyleSheet("color: #b58900; background: transparent; border: none;")
@@ -67,27 +68,27 @@ class LogPage(QWidget):
 
         # 关键词过滤（设计稿工具行的「过滤关键词…」）
         self.filter_edit = QLineEdit()
-        self.filter_edit.setPlaceholderText("过滤关键词…")
+        self.filter_edit.setPlaceholderText(i18n.tr("logs.filter_placeholder"))
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(lambda _t: self.load())
 
-        export_btn = QPushButton("导出日志")
-        export_btn.clicked.connect(self.export_log)
+        self._export_btn = QPushButton(i18n.tr("logs.export_log"))
+        self._export_btn.clicked.connect(self.export_log)
 
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self.source, 1)
         top.addWidget(self.filter_edit, 1)
-        top.addWidget(reload_btn)
-        top.addWidget(export_btn)
+        top.addWidget(self._export_btn)
 
+        self._interval_lbl = QLabel(i18n.tr("logs.interval"))
         controls = QHBoxLayout()
         controls.setSpacing(8)
         controls.addWidget(self.follow)
-        controls.addWidget(QLabel("间隔"))
+        controls.addWidget(self._interval_lbl)
         controls.addWidget(self.interval)
         controls.addStretch(1)
-        for b in (open_btn, clear_btn, copy_btn):
+        for b in (self._open_btn, self._clear_btn, self._copy_btn):
             controls.addWidget(b)
 
         terminal_card = card_panel()
@@ -102,8 +103,8 @@ class LogPage(QWidget):
         bottom_row.addWidget(self.hint)
         terminal_layout.addLayout(bottom_row)
 
-        self.header = PageHeader("日志", "Nginx 与 PHP 的运行日志")
-        self.header.add_action(reload_btn)
+        self.header = PageHeader(i18n.tr("logs.title"), i18n.tr("logs.subtitle"))
+        self.header.add_action(self._reload_btn)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
@@ -116,6 +117,24 @@ class LogPage(QWidget):
         self.timer.timeout.connect(self.load)
         self._restart_timer()
         self.rescan()
+
+    def retranslate(self) -> None:
+        self.header.title.setText(i18n.tr("logs.title"))
+        self.header.set_subtitle(i18n.tr("logs.subtitle"))
+        self._reload_btn.setText(i18n.tr("logs.rescan"))
+        self.follow.setText(i18n.tr("logs.auto_refresh"))
+        self._interval_lbl.setText(i18n.tr("logs.interval"))
+        self.interval.setSuffix(i18n.tr("logs.sec_suffix"))
+        self._open_btn.setText(i18n.tr("logs.open_dir"))
+        self._clear_btn.setText(i18n.tr("logs.clear_log"))
+        self._clear_btn.setToolTip(i18n.tr("logs.clear_log_tip"))
+        self._copy_btn.setText(i18n.tr("logs.copy_all"))
+        self.filter_edit.setPlaceholderText(i18n.tr("logs.filter_placeholder"))
+        self._export_btn.setText(i18n.tr("logs.export_log"))
+        if not self._logs:
+            self.text.setPlainText(i18n.tr("logs.empty_msg"))
+        else:
+            self.load()
 
     # ---------- 扫描 ----------
 
@@ -132,7 +151,7 @@ class LogPage(QWidget):
                 self.source.addItem(f"[PHP {active}] {log.label}", log.path)
         self.source.blockSignals(False)
         if not self._logs:
-            self.text.setPlainText("没有找到任何日志文件。\nNginx 的日志会在启动后出现在 data/nginx/logs/。")
+            self.text.setPlainText(i18n.tr("logs.empty_msg"))
             return
         # 保持当前选择
         current = self.source.currentData()
@@ -163,7 +182,7 @@ class LogPage(QWidget):
         hint = php_log_hint(self.php.active()) if log.label.startswith("PHP") else ""
         self.hint.setText(hint or "")
         lines = [ln for ln in self.text.toPlainText().splitlines() if ln.strip()]
-        self.count_label.setText(f"{log.label} · {len(lines)} 行")
+        self.count_label.setText(i18n.tr("logs.count_fmt", label=log.label, n=len(lines)))
 
     def _render_colored(self, raw: str) -> None:
         """按行着色渲染：错误红、警告黄，其余用默认文字色（设计稿日志页样式）。"""
@@ -204,7 +223,7 @@ class LogPage(QWidget):
         from PyQt6.QtWidgets import QFileDialog
 
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出日志", log.path.name, "日志文件 (*.log);;文本文件 (*.txt)"
+            self, i18n.tr("logs.export_log"), log.path.name, i18n.tr("nginx.log_filter")
         )
         if not path:
             return
@@ -212,9 +231,9 @@ class LogPage(QWidget):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(log.read())
         except OSError as exc:
-            QMessageBox.critical(self, "导出失败", str(exc))
+            QMessageBox.critical(self, i18n.tr("common.export_failed"), str(exc))
             return
-        self.hint.setText(f"已导出到 {path}")
+        self.hint.setText(i18n.tr("logs.exported", path=path))
 
     def _restart_timer(self) -> None:
         if self.follow.isChecked():
@@ -247,7 +266,9 @@ class LogPage(QWidget):
         if not log.exists():
             return
         if (
-            QMessageBox.question(self, "清空", f"清空 {log.path.name}？此操作不可恢复。")
+            QMessageBox.question(
+                self, i18n.tr("common.clear"), i18n.tr("logs.clear_confirm", name=log.path.name)
+            )
             != QMessageBox.StandardButton.Yes
         ):
             return
@@ -255,7 +276,7 @@ class LogPage(QWidget):
             with log.path.open("wb"):
                 pass
         except OSError as exc:
-            QMessageBox.critical(self, "清空失败", str(exc))
+            QMessageBox.critical(self, i18n.tr("common.clear_failed"), str(exc))
             return
         self.load()
 
@@ -265,4 +286,4 @@ class LogPage(QWidget):
             return
         text = log.read()
         QApplication.clipboard().setText(text)
-        self.hint.setText(f"已复制 {len(text)} 个字符到剪贴板")
+        self.hint.setText(i18n.tr("logs.copied", n=len(text)))

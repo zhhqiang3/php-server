@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from core.paths import resolve
+from core.paths import load_config, resolve
 from core.php_manager import PHPManager
 from core.site_manager import SiteManager
 
@@ -45,7 +45,7 @@ class LogFile:
 
 def nginx_logs() -> list[LogFile]:
     """Nginx 的 error/access，以及各站点的访问日志（如果片段里配了）。"""
-    nginx_dir = resolve("data/nginx")
+    nginx_dir = resolve((load_config().get("nginx") or {}).get("dir", "data/nginx"))
     logs = [
         LogFile("Nginx 错误日志", nginx_dir / "logs" / "error.log"),
         LogFile("Nginx 访问日志", nginx_dir / "logs" / "access.log"),

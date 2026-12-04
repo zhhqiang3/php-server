@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from core import backup_manager
+from core import backup_manager, i18n
 from gui.ui import primary
 from gui.widgets import DownloadBar, DownloadTask
 
@@ -62,32 +62,30 @@ class ImportDialog(QDialog):
         self.report: dict | None = None
         self._task: _ImportTask | None = None
 
-        self.setWindowTitle("导入配置")
+        self.setWindowTitle(i18n.tr("import.title"))
 
         self.summary = QTextEdit()
         self.summary.setReadOnly(True)
         self.summary.setMinimumHeight(210)
         self.summary.setPlainText(self._format_preview(self.preview))
 
-        self.overwrite_check = QCheckBox(
-            "覆盖同名站点与已装 PHP 的 php.ini（覆盖前自动备份）"
-        )
+        self.overwrite_check = QCheckBox(i18n.tr("import.overwrite"))
         self.overwrite_check.setChecked(False)
 
         hosts_count = len(self.preview.get("hosts") or [])
-        self.hosts_check = QCheckBox(f"同步恢复 Hosts 本地域名记录（{hosts_count} 条）")
+        self.hosts_check = QCheckBox(i18n.tr("import.hosts_check", n=hosts_count))
         self.hosts_check.setChecked(hosts_count > 0)
         self.hosts_check.setEnabled(hosts_count > 0)
 
-        self.status_lbl = QLabel("请确认以上导入内容；缺失的 PHP / Nginx 版本将自动下载。")
+        self.status_lbl = QLabel(i18n.tr("import.confirm_hint"))
         self.status_lbl.setStyleSheet("color: #8b8b8b; background: transparent; border: none;")
         self.status_lbl.setWordWrap(True)
 
         self.download = DownloadBar()
 
-        self.start_btn = primary("开始导入")
+        self.start_btn = primary(i18n.tr("import.start"))
         self.start_btn.setDefault(True)
-        self.cancel_btn = QPushButton("取消")
+        self.cancel_btn = QPushButton(i18n.tr("common.cancel"))
         buttons = QDialogButtonBox()
         buttons.addButton(self.start_btn, QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton(self.cancel_btn, QDialogButtonBox.ButtonRole.RejectRole)
@@ -108,57 +106,61 @@ class ImportDialog(QDialog):
     @staticmethod
     def _format_preview(preview: dict) -> str:
         lines = [
-            f"配置包：{Path(preview['path']).name}",
-            f"导出时间：{preview.get('exported_at') or '未知'}",
+            i18n.tr("import.preview.pkg", name=Path(preview["path"]).name),
+            i18n.tr("import.preview.time", time=preview.get("exported_at") or i18n.tr("common.unknown")),
             "",
         ]
         nginx = preview.get("nginx") or {}
         if nginx.get("needed"):
-            ver = nginx.get("version") or "最新稳定版"
+            ver = nginx.get("version") or i18n.tr("import.preview.latest_stable")
             if nginx.get("installed_locally"):
-                local_v = nginx.get("local_version") or "未知"
-                lines.append(f"Nginx：{ver}（本地已安装 {local_v}）")
+                local_v = nginx.get("local_version") or i18n.tr("common.unknown")
+                lines.append(i18n.tr("import.preview.nginx_local", ver=ver, local=local_v))
             else:
-                lines.append(f"Nginx：{ver}（本地未安装，将自动下载；不可用时改用最新稳定版）")
+                lines.append(i18n.tr("import.preview.nginx_dl", ver=ver))
         else:
-            lines.append("Nginx：导出包未包含 Nginx")
+            lines.append(i18n.tr("import.preview.nginx_none"))
 
         php_rows = preview.get("php") or []
         if php_rows:
-            lines.append("PHP 版本：")
+            lines.append(i18n.tr("import.preview.php_head"))
             for row in php_rows:
-                state = "本地已安装" if row["installed_locally"] else "将自动下载"
-                ini_tag = "含 php.ini" if row["has_profile"] else "无 php.ini"
-                lines.append(f"  - {row['version']}（{state}，{ini_tag}）")
+                state = i18n.tr(
+                    "import.preview.local" if row["installed_locally"] else "import.preview.auto_dl"
+                )
+                ini_tag = i18n.tr(
+                    "import.preview.has_ini" if row["has_profile"] else "import.preview.no_ini"
+                )
+                lines.append(f"  - {row['version']} ({state}, {ini_tag})")
         else:
-            lines.append("PHP 版本：无")
+            lines.append(i18n.tr("import.preview.php_none"))
 
         site_rows = preview.get("sites") or []
         if site_rows:
-            lines.append("站点：")
+            lines.append(i18n.tr("import.preview.sites_head"))
             for s in site_rows:
                 tags = []
                 if s["conflict_name"]:
-                    tags.append("同名冲突：默认跳过")
+                    tags.append(i18n.tr("import.preview.conflict_name"))
                 if s["conflict_endpoint"]:
-                    tags.append(f"端口域名被 {s['conflict_endpoint']} 占用")
-                note = f" [{'，'.join(tags)}]" if tags else ""
+                    tags.append(i18n.tr("import.preview.conflict_ep", name=s["conflict_endpoint"]))
+                note = f" [{', '.join(tags)}]" if tags else ""
                 lines.append(
                     f"  - {s['name']}  http://{s['host']}:{s['port']}  "
-                    f"PHP {s['php'] or '默认'} -> {s['resolved_root']}{note}"
+                    f"PHP {s['php'] or i18n.tr('import.preview.default')} -> {s['resolved_root']}{note}"
                 )
         else:
-            lines.append("站点：无")
+            lines.append(i18n.tr("import.preview.sites_none"))
 
         hosts_rows = preview.get("hosts") or []
-        lines.append(f"Hosts 记录：{len(hosts_rows)} 条")
+        lines.append(i18n.tr("import.preview.hosts", n=len(hosts_rows)))
         return "\n".join(lines)
 
     def _start(self) -> None:
         self.start_btn.setEnabled(False)
         self.overwrite_check.setEnabled(False)
         self.hosts_check.setEnabled(False)
-        self.status_lbl.setText("准备导入…")
+        self.status_lbl.setText(i18n.tr("import.preparing"))
 
         task = _ImportTask(
             self.zip_path,
@@ -175,27 +177,38 @@ class ImportDialog(QDialog):
     def _cancel_or_close(self) -> None:
         if self._task and self._task.isRunning():
             self._task.cancel()
-            self.status_lbl.setText("正在取消…")
+            self.status_lbl.setText(i18n.tr("import.cancelling"))
             return
         self.reject()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        if self._task and self._task.isRunning():
+            self._task.cancel()
+            self.status_lbl.setText(i18n.tr("import.cancelling_wait"))
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def _on_done(self, _raw: str) -> None:
         self.report = self._task.report if self._task else {}
         rep = self.report or {}
         lines = []
         if rep.get("nginx_installed"):
-            lines.append(f"Nginx 已安装：{rep['nginx_installed']}")
+            lines.append(i18n.tr("import.report.nginx", ver=rep["nginx_installed"]))
         if rep.get("php_installed"):
-            lines.append(f"PHP 已下载安装：{', '.join(rep['php_installed'])}")
+            lines.append(i18n.tr("import.report.php", vers=", ".join(rep["php_installed"])))
         if rep.get("fallbacks"):
-            lines.append(f"已回退到最新稳定版：{', '.join(rep['fallbacks'])}")
+            lines.append(i18n.tr("import.report.fallback", vers=", ".join(rep["fallbacks"])))
         if rep.get("sites_imported"):
-            lines.append(f"已导入站点：{', '.join(rep['sites_imported'])}")
+            lines.append(i18n.tr("import.report.sites", names=", ".join(rep["sites_imported"])))
         if rep.get("sites_skipped"):
-            lines.append(f"已跳过同名站点：{', '.join(rep['sites_skipped'])}")
+            lines.append(i18n.tr("import.report.skipped", names=", ".join(rep["sites_skipped"])))
         if rep.get("warnings"):
-            lines.append("提示：\n" + "\n".join(f"- {w}" for w in rep["warnings"]))
-        QMessageBox.information(self, "导入完成", "\n".join(lines) or "配置已导入")
+            items = "\n".join(f"- {w}" for w in rep["warnings"])
+            lines.append(i18n.tr("import.report.warnings", items=items))
+        QMessageBox.information(
+            self, i18n.tr("import.done_title"), "\n".join(lines) or i18n.tr("import.done_default")
+        )
         self.accept()
 
     def _on_failed(self, msg: str) -> None:
@@ -203,5 +216,5 @@ class ImportDialog(QDialog):
         self.start_btn.setEnabled(True)
         self.overwrite_check.setEnabled(True)
         self.hosts_check.setEnabled(len(self.preview.get("hosts") or []) > 0)
-        self.status_lbl.setText(f"导入失败：{msg}")
-        QMessageBox.warning(self, "导入失败", msg)
+        self.status_lbl.setText(i18n.tr("import.fail_status", err=msg))
+        QMessageBox.warning(self, i18n.tr("import.fail_title"), msg)

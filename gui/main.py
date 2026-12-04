@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core import events
+from core import events, i18n
 from gui.appearance import apply_appearance
 from gui.hosts_page import HostsPage
 from gui.home_page import HomePage
@@ -73,6 +73,8 @@ class MainWindow(QMainWindow):
         tabs.currentChanged.connect(self._on_tab)
         self.settings_page.quit_requested.connect(self.close)
         self.settings_page.imported.connect(self._on_imported)
+        self.settings_page.language_changed.connect(self._apply_language)
+        self._apply_language(i18n.current_language())
         self.setCentralWidget(self._wrap_tabs(tabs))
 
         self.setStatusBar(QStatusBar())
@@ -81,9 +83,9 @@ class MainWindow(QMainWindow):
         self._sb_php = QPushButton("")
         self._sb_php.setObjectName("statusPhp")
         self._sb_php.setFlat(True)
-        self._sb_php.setToolTip("点击切换当前 PHP 版本")
+        self._sb_php.setToolTip(i18n.tr("status.php_tip"))
         self._sb_php.clicked.connect(self._pick_php_version)
-        self._sb_nginx_dot = dot("gray", "Nginx 运行状态")
+        self._sb_nginx_dot = dot("gray", i18n.tr("status.nginx_tip"))
         self._sb_nginx = QLabel("")
         sb_left = QWidget()
         left_row = QHBoxLayout(sb_left)
@@ -180,9 +182,35 @@ class MainWindow(QMainWindow):
     def _set_font_size(self, size: int) -> None:
         self.settings_page.set_font_size(size)
 
+    def _apply_language(self, code: str | None = None) -> None:
+        """按当前语言刷新窗口标题、主导航页签、各子页面与状态栏。"""
+        lang = code or i18n.current_language()
+        self.setWindowTitle(i18n.tr("app.window_title", lang))
+        tab_keys = (
+            (self.home_page, "tab.home"),
+            (self.site_page, "tab.sites"),
+            (self.php_page, "tab.php"),
+            (self.ini_page, "tab.ini"),
+            (self.nginx_page, "tab.nginx"),
+            (self.hosts_page, "tab.hosts"),
+            (self.log_page, "tab.logs"),
+            (self.settings_page, "tab.settings"),
+        )
+        for widget, key in tab_keys:
+            idx = self._index_of(self.tabs, widget)
+            if idx >= 0:
+                self.tabs.setTabText(idx, i18n.tr(key, lang))
+            if hasattr(widget, "retranslate"):
+                widget.retranslate()
+        if hasattr(self, "_sb_php"):
+            self._sb_php.setToolTip(i18n.tr("status.php_tip", lang))
+            self._sb_nginx_dot.setToolTip(i18n.tr("status.nginx_tip", lang))
+            self._sync()
+
     def _on_imported(self) -> None:
         """导入配置完成后刷新全局外观与全部页面状态。"""
         apply_appearance(QApplication.instance())
+        self._apply_language()
         self.php_page.refresh()
         self.site_page.refresh()
         self.nginx_page.refresh()
@@ -214,13 +242,13 @@ class MainWindow(QMainWindow):
 
     def _sync(self) -> None:
         """状态栏统一刷新：只在值变化时写控件，避免 2 秒轮询反复重绘。"""
-        active = self.php_page.mgr.active() or "未选择"
+        active = self.php_page.mgr.active() or i18n.tr("common.unselected")
         running = self.site_page.nginx.running()
-        # 不用 ▾ / ▶ 等符号：中文字体里常缺字会显示成方框，直接用中文提示可点
-        php_text = f"</> PHP {active} · 点击切换"
+        # 不用 ▾ / ▶ 等符号：中文字体里常缺字会显示成方框，直接用文字提示可点
+        php_text = i18n.tr("status.php_fmt", version=active)
         if self._sb_php.text() != php_text:
             self._sb_php.setText(php_text)
-        nginx_text = "Nginx 运行中" if running else "Nginx 未运行"
+        nginx_text = i18n.tr("status.nginx_running" if running else "status.nginx_stopped")
         if self._sb_nginx.text() != nginx_text:
             self._sb_nginx.setText(nginx_text)
         kind = "green" if running else "gray"

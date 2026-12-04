@@ -544,7 +544,7 @@ def import_backup(
             if (ip, str(host).lower()) in existing_hosts:
                 continue
             try:
-                hosts.add(str(host), str(ip))
+                hosts.add(str(ip), str(host))
                 report["hosts_added"].append(host)
             except OSError:
                 report["warnings"].append("写入系统 hosts 需要管理员权限，已跳过 hosts 恢复")

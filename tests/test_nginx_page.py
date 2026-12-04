@@ -129,3 +129,24 @@ def test_uninstall_cancelled(page, monkeypatch):
     page.calls.clear()
     page.uninstall()
     assert page.calls == []
+
+
+def test_nginx_available_caches_when_refresh_false(sandbox, monkeypatch):
+    import core.nginx_manager as nm
+
+    calls = {"n": 0}
+
+    class _Resp:
+        text = '<a href="/download/nginx-1.28.1.zip">nginx</a>'
+
+    def fake_get(*args, **kwargs):
+        calls["n"] += 1
+        return _Resp()
+
+    monkeypatch.setattr(nm.requests, "get", fake_get)
+    mgr = nm.NginxManager()
+    first = mgr.available(refresh=True)
+    second = mgr.available(refresh=False)
+    assert first == second == [("1.28.1", "https://nginx.org/download/nginx-1.28.1.zip")]
+    assert calls["n"] == 1
+

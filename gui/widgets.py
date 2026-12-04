@@ -7,6 +7,8 @@ from typing import Callable
 from PyQt6.QtCore import QTimer, QThread, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QProgressBar, QPushButton, QWidget
 
+from core import i18n
+
 
 class DownloadTask(QThread):
     """在后台执行一个返回 str 的任务，并把进度转成信号。"""
@@ -31,7 +33,7 @@ class DownloadTask(QThread):
             result = self.fn(progress=self._emit_progress, cancel=self.is_cancelled)
             self.done.emit(str(result))
         except InterruptedError as exc:
-            self.failed.emit(str(exc) or "已取消")
+            self.failed.emit(str(exc) or i18n.tr("common.cancelled"))
         except Exception as exc:  # noqa: BLE001 — 界面要显示任何下载/解压错误
             self.failed.emit(str(exc))
 
@@ -48,10 +50,14 @@ class DownloadBar(QWidget):
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
         self.bar.setTextVisible(True)
-        self.bar.setFormat("就绪")
-        self.cancel_btn = QPushButton("取消")
+        self.bar.setFormat(i18n.tr("common.ready"))
+        self.cancel_btn = QPushButton(i18n.tr("common.cancel"))
         self.cancel_btn.setVisible(False)
+        self.cancel_btn.clicked.connect(self._cancel)
         self.task: DownloadTask | None = None
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.hide)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -60,16 +66,28 @@ class DownloadBar(QWidget):
         # 平时不占地方：只在有下载任务时出现
         self.setVisible(False)
 
+    def retranslate(self) -> None:
+        self.cancel_btn.setText(i18n.tr("common.cancel"))
+        if not self.isVisible():
+            self.bar.setFormat(i18n.tr("common.ready"))
+
+    def _cancel(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+
+    def _on_task_done(self, _result: str) -> None:
+        self.on_finished()
+
     def start(self, task: DownloadTask) -> None:
+        self._hide_timer.stop()
         self.task = task
         self.setVisible(True)
         self.bar.setValue(0)
-        self.bar.setFormat("准备下载…")
+        self.bar.setFormat(i18n.tr("common.preparing_download"))
         self.cancel_btn.setVisible(True)
         self.cancel_btn.setEnabled(True)
-        self.cancel_btn.clicked.connect(task.cancel)
         task.progress.connect(self.on_progress)
-        task.finished.connect(self.on_finished)
+        task.done.connect(self._on_task_done)
         task.start()
 
     def on_progress(self, done: int, total: int, speed: float, eta: float) -> None:
@@ -78,7 +96,7 @@ class DownloadBar(QWidget):
             self.bar.setFormat(
                 f"{done * 100 / total:.1f}%  "
                 f"{_mb(done)}/{_mb(total)}  "
-                f"{speed / 1024 / 1024:.2f} MB/s  剩余 {_duration(eta)}"
+                f"{speed / 1024 / 1024:.2f} MB/s  {i18n.tr('common.remaining')} {_duration(eta)}"
             )
         else:
             self.bar.setRange(0, 0)
@@ -89,17 +107,18 @@ class DownloadBar(QWidget):
         if self.bar.maximum() == 0:
             self.bar.setRange(0, 1000)
         self.bar.setValue(1000)
-        self.bar.setFormat("完成")
-        # "完成"停留片刻后自动收起
-        QTimer.singleShot(self.HIDE_DELAY_MS, self.hide)
+        self.bar.setFormat(i18n.tr("common.done"))
+        # "完成"停留片刻后自动收起；用成员定时器以便新任务开始时取消旧的收起计划
+        self._hide_timer.start(self.HIDE_DELAY_MS)
 
-    def reset(self, text: str = "就绪") -> None:
+    def reset(self, text: str | None = None) -> None:
+        self._hide_timer.stop()
         self.task = None
         self.cancel_btn.setVisible(False)
         if self.bar.maximum() == 0:
             self.bar.setRange(0, 1000)
         self.bar.setValue(0)
-        self.bar.setFormat(text)
+        self.bar.setFormat(i18n.tr("common.ready") if text is None else text)
         self.hide()
 
 

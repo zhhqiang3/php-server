@@ -24,3 +24,4 @@ hosts:
 ui:
   theme: 浅色
   font_size: 10
+  language: zh-CN

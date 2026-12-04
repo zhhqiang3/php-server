@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+from core import i18n
 from core.hosts_manager import HostsManager, is_ip, is_local_domain
 from core.paths import ROOT
 from core.php_manager import PHPManager
@@ -50,7 +51,7 @@ class SiteDialog(QDialog):
 
         self.name = QLineEdit()
         self.host = QLineEdit(current.get("host", "") if current else "")
-        self.use_ip = QCheckBox("用 IP（127.0.0.1）代替域名")
+        self.use_ip = QCheckBox(i18n.tr("site_dlg.use_ip"))
         self.use_ip.setChecked(bool(current) and is_ip(current.get("host", "")))
         self.host.setEnabled(not self.use_ip.isChecked())
         self.use_ip.toggled.connect(self._toggle_ip)
@@ -75,7 +76,7 @@ class SiteDialog(QDialog):
         self.root = QLineEdit(
             current.get("root", "") if current else str((ROOT / "data" / "www").resolve())
         )
-        browse_btn = QPushButton("浏览…")
+        browse_btn = QPushButton(i18n.tr("common.browse"))
         browse_btn.clicked.connect(self._browse)
         root_row = QHBoxLayout()
         root_row.setContentsMargins(0, 0, 0, 0)
@@ -109,34 +110,34 @@ class SiteDialog(QDialog):
         port_row.setContentsMargins(0, 0, 0, 0)
         port_row.setSpacing(8)
         port_row.addWidget(self.port, 1)
-        port_row.addWidget(_helper("HTTP 默认 80"))
+        port_row.addWidget(_helper(i18n.tr("site_dlg.port_hint")))
 
         form = QFormLayout()
         form.setHorizontalSpacing(18)
         form.setVerticalSpacing(10)
-        form.addRow("名称", self.name)
-        form.addRow("", _helper("站点名会自动生成域名和目录名（唯一标识）"))
-        form.addRow("域名", host_row)
-        form.addRow("", _helper("默认跟随站点名自动生成 .local 域名"))
-        form.addRow("端口", port_row)
-        form.addRow("网站目录", root_row)
-        form.addRow("", _helper("物理存放路径，目录不存在将自动创建入口 index.php"))
-        form.addRow("PHP 版本", self.php_box)
+        form.addRow(i18n.tr("site_dlg.name"), self.name)
+        form.addRow("", _helper(i18n.tr("site_dlg.name_hint")))
+        form.addRow(i18n.tr("site_dlg.host"), host_row)
+        form.addRow("", _helper(i18n.tr("site_dlg.host_hint")))
+        form.addRow(i18n.tr("site_dlg.port"), port_row)
+        form.addRow(i18n.tr("site_dlg.root"), root_row)
+        form.addRow("", _helper(i18n.tr("site_dlg.root_hint")))
+        form.addRow(i18n.tr("site_dlg.php"), self.php_box)
         form.addRow("", self.hint)
 
         if current:
-            self.setWindowTitle(f"编辑站点：{edit_name}")
+            self.setWindowTitle(i18n.tr("site_dlg.edit_title", name=edit_name))
             self.name.setText(edit_name)
             self.name.setEnabled(False)  # 站点名是目录名，不允许改
         else:
-            self.setWindowTitle("新增站点")
+            self.setWindowTitle(i18n.tr("site_dlg.add_title"))
             # 域名跟着站点名走：<名>.local
             self.name.textChanged.connect(self._sync_default_host)
 
-        ok_btn = QPushButton("✓ 保存" if current else "✓ 创建站点")
+        ok_btn = QPushButton(i18n.tr("site_dlg.btn_save" if current else "site_dlg.btn_create"))
         ok_btn.setProperty("role", "primary")
         ok_btn.setDefault(True)
-        cancel_btn = QPushButton("取消")
+        cancel_btn = QPushButton(i18n.tr("common.cancel"))
         buttons = QDialogButtonBox()
         buttons.addButton(ok_btn, QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton(cancel_btn, QDialogButtonBox.ButtonRole.RejectRole)
@@ -201,7 +202,7 @@ class SiteDialog(QDialog):
     def _update_hint(self) -> None:
         host = self.host.text().strip()
         if self.use_ip.isChecked() or is_ip(host):
-            self.hint.setText("使用 IP 访问，不需要改 hosts。")
+            self.hint.setText(i18n.tr("site_dlg.hint_ip"))
             return
         if not host:
             self.hint.setText("")
@@ -210,18 +211,18 @@ class SiteDialog(QDialog):
             try:
                 exists = self.hosts.contains(host)
             except OSError as exc:
-                self.hint.setText(f"检查 hosts 失败：{exc}")
+                self.hint.setText(i18n.tr("site_dlg.hint_hosts_err", err=exc))
                 return
             self.hint.setText(
-                f"hosts 里已有 {host}，无需修改。"
+                i18n.tr("site_dlg.hint_hosts_exists", host=host)
                 if exists
-                else f"{host} 是本地域名，保存时会自动写入 hosts。"
+                else i18n.tr("site_dlg.hint_hosts_auto", host=host)
             )
         else:
-            self.hint.setText("公网域名，不会修改 hosts。")
+            self.hint.setText(i18n.tr("site_dlg.hint_public"))
 
     def _browse(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "选择网站目录", self.root.text())
+        path = QFileDialog.getExistingDirectory(self, i18n.tr("site_dlg.pick_dir"), self.root.text())
         if path:
             self.root.setText(path)
 
@@ -230,7 +231,7 @@ class SiteDialog(QDialog):
     def _save(self) -> None:
         name = self.name.text().strip()
         if not name:
-            QMessageBox.warning(self, "提示", "站点名不能为空")
+            QMessageBox.warning(self, i18n.tr("common.tip"), i18n.tr("site_dlg.name_empty"))
             return
         host = self.host.text().strip() or "127.0.0.1"
         try:
@@ -251,7 +252,7 @@ class SiteDialog(QDialog):
                     self.php_box.currentText(),
                 )
         except Exception as exc:  # noqa: BLE001 — 表单校验错误直接显示在弹窗里
-            QMessageBox.critical(self, "保存失败", str(exc))
+            QMessageBox.critical(self, i18n.tr("common.save_failed"), str(exc))
             return
         if not self._ensure_hosts(host):
             return
@@ -267,9 +268,7 @@ class SiteDialog(QDialog):
         except Exception as exc:  # noqa: BLE001 — hosts 写不了（多半是缺管理员权限）
             QMessageBox.warning(
                 self,
-                "hosts 未写入",
-                f"站点已创建，但没能把 {host} 写进 hosts：\n{exc}\n\n"
-                "请以管理员身份运行本工具，或手动在 hosts 里加一行：\n"
-                f"127.0.0.1\t{host}",
+                i18n.tr("site_dlg.hosts_warn_title"),
+                i18n.tr("site_dlg.hosts_warn_body", host=host, err=exc),
             )
         return True

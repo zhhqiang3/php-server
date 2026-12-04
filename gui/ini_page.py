@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core import i18n
 from core.ini_editor import COMMON_SETTINGS, EXTENSIONS, IniEditor, Setting
 from core.php_manager import PHPManager
 from gui.ui import (
@@ -83,17 +84,22 @@ class _SearchBar(QWidget):
         self.count = QLabel("")
         self.count.setStyleSheet("color: #888;")
 
-        prev_btn = QPushButton("上一个")
-        prev_btn.clicked.connect(lambda: self._changed(-1))
-        next_btn = QPushButton("下一个")
-        next_btn.clicked.connect(lambda: self._changed(1))
+        self.prev_btn = QPushButton(i18n.tr("common.prev"))
+        self.prev_btn.clicked.connect(lambda: self._changed(-1))
+        self.next_btn = QPushButton(i18n.tr("common.next"))
+        self.next_btn.clicked.connect(lambda: self._changed(1))
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.edit, 1)
         layout.addWidget(self.count)
-        layout.addWidget(prev_btn)
-        layout.addWidget(next_btn)
+        layout.addWidget(self.prev_btn)
+        layout.addWidget(self.next_btn)
+
+    def retranslate(self, placeholder: str) -> None:
+        self.edit.setPlaceholderText(placeholder)
+        self.prev_btn.setText(i18n.tr("common.prev"))
+        self.next_btn.setText(i18n.tr("common.next"))
 
     def _changed(self, nav=None) -> None:
         self.on_search(self.edit.text(), nav)
@@ -114,25 +120,51 @@ class IniPage(QWidget):
         self.version = QComboBox()
         self.version.setMinimumWidth(140)
         self.version.currentTextChanged.connect(self.refresh)
-        reload_btn = QPushButton("重新读取")
-        reload_btn.clicked.connect(self.refresh)
+        self._reload_btn = QPushButton(i18n.tr("ini.reload"))
+        self._reload_btn.clicked.connect(self.refresh)
 
         # --- 标题栏：面包屑返回 + 版本切换 ---
-        self.header = PageHeader("php.ini 配置", "常用设置、扩展开关与原始文本")
-        self.header.set_breadcrumb("PHP 版本列表", lambda: self.closed.emit())
+        self.header = PageHeader(i18n.tr("ini.title"), i18n.tr("ini.subtitle"))
+        self.header.set_breadcrumb(i18n.tr("ini.breadcrumb"), lambda: self.closed.emit())
         self.header.add_action(self.version)
-        self.header.add_action(reload_btn)
+        self.header.add_action(self._reload_btn)
 
-        tabs = QTabWidget()
-        tabs.addTab(self._build_common_tab(), "常用设置")
-        tabs.addTab(self._build_ext_tab(), f"扩展 ({len(EXTENSIONS)})")
-        tabs.addTab(self._build_raw_tab(), "原始文本")
+        self._group_labels: dict[str, QLabel] = {}
+        self._tabs = QTabWidget()
+        self._tabs.addTab(self._build_common_tab(), i18n.tr("ini.tab.common"))
+        self._tabs.addTab(self._build_ext_tab(), i18n.tr("ini.tab.ext", n=len(EXTENSIONS)))
+        self._tabs.addTab(self._build_raw_tab(), i18n.tr("ini.tab.raw"))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(10)
         layout.addWidget(self.header)
-        layout.addWidget(tabs, 1)
+        layout.addWidget(self._tabs, 1)
+
+    def retranslate(self) -> None:
+        self.header.title.setText(i18n.tr("ini.title"))
+        self.header.back_btn.setText(i18n.tr("common.back"))
+        self.header.crumb_label.setText(i18n.tr("ini.breadcrumb"))
+        self._reload_btn.setText(i18n.tr("ini.reload"))
+        self._tabs.setTabText(0, i18n.tr("ini.tab.common"))
+        self._tabs.setTabText(1, i18n.tr("ini.tab.ext", n=len(EXTENSIONS)))
+        self._tabs.setTabText(2, i18n.tr("ini.tab.raw"))
+        for g_key, lbl in self._group_labels.items():
+            lbl.setText(i18n.tr(f"ini.group.{g_key}"))
+        self._save_common_btn.setText(i18n.tr("ini.save_common"))
+        self._reset_common_btn.setText(i18n.tr("ini.reset_file"))
+        self._ext_search.retranslate(i18n.tr("php.ext_filter"))
+        self._save_ext_btn.setText(i18n.tr("ini.save_ext"))
+        for sw in self._ext_boxes.values():
+            sw.retranslate()
+        self._raw_search.retranslate(i18n.tr("ini.raw_search"))
+        self.text.setPlaceholderText(i18n.tr("ini.raw_placeholder"))
+        self._save_raw_btn.setText(i18n.tr("ini.save_raw"))
+        ver = self.version.currentText()
+        if ver:
+            self.header.set_subtitle(i18n.tr("ini.subtitle_ver", version=ver))
+        else:
+            self.header.set_subtitle(i18n.tr("ini.subtitle"))
 
     def show_version(self, version: str) -> None:
         """打开页面时定位到指定版本。"""
@@ -142,7 +174,7 @@ class IniPage(QWidget):
             self.version.setCurrentIndex(idx)
         else:
             self._reload()
-        self.header.set_subtitle(f"{version} · 修改保存前自动备份为 *.bak-时间戳")
+        self.header.set_subtitle(i18n.tr("ini.subtitle_ver", version=version))
 
     def _build_common_tab(self) -> QWidget:
         # 设计稿：分组 + 每项一张设置卡片（key 等宽蓝字 + 中文标签 tag + 下拉 + 说明）
@@ -158,7 +190,9 @@ class IniPage(QWidget):
         for group_name, settings in groups.items():
             if not settings:
                 continue
-            content_layout.addWidget(section_title(group_name))
+            grp_lbl = section_title(i18n.tr(f"ini.group.{group_name}"))
+            self._group_labels[group_name] = grp_lbl
+            content_layout.addWidget(grp_lbl)
             grid = QGridLayout()
             grid.setHorizontalSpacing(10)
             grid.setVerticalSpacing(10)
@@ -197,14 +231,14 @@ class IniPage(QWidget):
                     row_idx += 1
             content_layout.addLayout(grid)
 
-        save_btn = primary("保存常用设置")
-        save_btn.clicked.connect(self.save_common)
-        reset_btn = QPushButton("恢复为文件中的值")
-        reset_btn.clicked.connect(self.refresh)
+        self._save_common_btn = primary(i18n.tr("ini.save_common"))
+        self._save_common_btn.clicked.connect(self.save_common)
+        self._reset_common_btn = QPushButton(i18n.tr("ini.reset_file"))
+        self._reset_common_btn.clicked.connect(self.refresh)
 
         buttons = QHBoxLayout()
-        buttons.addWidget(save_btn)
-        buttons.addWidget(reset_btn)
+        buttons.addWidget(self._save_common_btn)
+        buttons.addWidget(self._reset_common_btn)
         buttons.addStretch(1)
         content_layout.addSpacing(8)
         content_layout.addLayout(buttons)
@@ -217,7 +251,7 @@ class IniPage(QWidget):
         return scroll
 
     def _build_ext_tab(self) -> QWidget:
-        self._ext_search = _SearchBar("筛选扩展（如 mysql、gd）…", self._filter_extensions)
+        self._ext_search = _SearchBar(i18n.tr("php.ext_filter"), self._filter_extensions)
         self._ext_boxes: dict[str, Switch] = {}
 
         form = QFormLayout()
@@ -244,8 +278,8 @@ class IniPage(QWidget):
             self._ext_rows[ext.name] = row
             form.addRow(name, row)
 
-        save_btn = primary("保存扩展开关")
-        save_btn.clicked.connect(self.save_extensions)
+        self._save_ext_btn = primary(i18n.tr("ini.save_ext"))
+        self._save_ext_btn.clicked.connect(self.save_extensions)
 
         content = QWidget()
         content_layout = QVBoxLayout(content)
@@ -254,7 +288,7 @@ class IniPage(QWidget):
         content_layout.addWidget(self._ext_search)
         content_layout.addLayout(form)
         content_layout.addSpacing(8)
-        content_layout.addWidget(save_btn)
+        content_layout.addWidget(self._save_ext_btn)
         content_layout.addStretch(1)
 
         scroll = QScrollArea()
@@ -267,15 +301,15 @@ class IniPage(QWidget):
         self.text = QTextEdit()
         self.text.setFontFamily("Consolas")
         self.text.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
-        self.text.setPlaceholderText("完整 php.ini 内容（可直接编辑）")
+        self.text.setPlaceholderText(i18n.tr("ini.raw_placeholder"))
 
-        self._raw_search = _SearchBar("搜索（如 memory_limit）…", self._search_raw)
+        self._raw_search = _SearchBar(i18n.tr("ini.raw_search"), self._search_raw)
 
-        save_btn = primary("保存（自动备份）")
-        save_btn.clicked.connect(self.save_raw)
+        self._save_raw_btn = primary(i18n.tr("ini.save_raw"))
+        self._save_raw_btn.clicked.connect(self.save_raw)
 
         buttons = QHBoxLayout()
-        buttons.addWidget(save_btn)
+        buttons.addWidget(self._save_raw_btn)
         buttons.addStretch(1)
 
         box = QWidget()
@@ -296,7 +330,7 @@ class IniPage(QWidget):
             )
             row.setVisible(match)
             shown += 1 if match else 0
-        self._ext_search.count.setText(f"{shown} 个")
+        self._ext_search.count.setText(i18n.tr("ini.ext_count", n=shown))
 
     def _search_raw(self, text: str, nav=None) -> None:
         needle = text.strip()
@@ -320,7 +354,7 @@ class IniPage(QWidget):
             if move.isNull():
                 break
             hits.append(QTextCursor(move))
-        self._raw_search.count.setText(f"{len(hits)} 处")
+        self._raw_search.count.setText(i18n.tr("ini.raw_hits", n=len(hits)))
 
         if not hits:
             return
@@ -356,10 +390,11 @@ class IniPage(QWidget):
         if not version:
             self.text.clear()
             return
+        self.header.set_subtitle(i18n.tr("ini.subtitle_ver", version=version))
         try:
             text = self.editor.read(version)
         except Exception as exc:  # noqa: BLE001
-            self.text.setPlainText(f"无法读取：{exc}")
+            self.text.setPlainText(i18n.tr("ini.read_fail", err=exc))
             return
         self.text.setPlainText(text)
 
@@ -394,15 +429,15 @@ class IniPage(QWidget):
             if (old or "") != new:
                 changed[key] = new
         if not changed:
-            QMessageBox.information(self, "提示", "没有改动")
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("common.no_changes"))
             return
         try:
             self.editor.set_values(version, changed)
         except Exception as exc:  # noqa: BLE001
-            _err(self, "保存失败", exc)
+            _err(self, i18n.tr("common.save_failed"), exc)
             return
         self._reload()
-        QMessageBox.information(self, "已保存", "已写入 php.ini 并生成备份")
+        QMessageBox.information(self, i18n.tr("common.saved"), i18n.tr("ini.msg.saved_common"))
 
     def save_extensions(self) -> None:
         version = self.version.currentText()
@@ -415,17 +450,19 @@ class IniPage(QWidget):
             if want != (name in enabled_now):
                 toggled.append((name, want))
         if not toggled:
-            QMessageBox.information(self, "提示", "没有改动")
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("common.no_changes"))
             return
         try:
-            for name, want in toggled:
-                self.editor.set_extension(version, name, want)
+            self.editor.set_extensions(version, dict(toggled))
         except Exception as exc:  # noqa: BLE001
-            _err(self, "保存失败", exc)
+            _err(self, i18n.tr("common.save_failed"), exc)
             return
         self._reload()
-        names = "、".join(f"{n}{'开' if w else '关'}" for n, w in toggled)
-        QMessageBox.information(self, "已保存", f"{names}\n重启 php-cgi 后生效")
+        on_s, off_s = i18n.tr("ini.on_short"), i18n.tr("ini.off_short")
+        names = "、".join(f"{n}{on_s if w else off_s}" for n, w in toggled)
+        QMessageBox.information(
+            self, i18n.tr("common.saved"), i18n.tr("ini.msg.saved_ext", names=names)
+        )
 
     def save_raw(self) -> None:
         version = self.version.currentText()
@@ -434,10 +471,12 @@ class IniPage(QWidget):
         try:
             backup = self.editor.save(version, self.text.toPlainText())
         except Exception as exc:  # noqa: BLE001
-            _err(self, "保存失败", exc)
+            _err(self, i18n.tr("common.save_failed"), exc)
             return
         self._reload()
-        QMessageBox.information(self, "已保存", f"备份：{backup.name}")
+        QMessageBox.information(
+            self, i18n.tr("common.saved"), i18n.tr("ini.msg.saved_raw", name=backup.name)
+        )
 
 
 def _err(parent, title: str, exc: Exception) -> None:

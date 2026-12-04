@@ -112,6 +112,8 @@ def test_ini_back_returns_to_php(qapp, sandbox, fake_php, monkeypatch):
 
 
 def test_main_window_switch_theme(qapp, sandbox, fake_php, monkeypatch):
+    from PyQt6.QtCore import QEventLoop, QTimer
+
     import core.nginx_manager as nm
 
     monkeypatch.setattr(nm.NginxManager, "running", lambda self: False)
@@ -122,8 +124,16 @@ def test_main_window_switch_theme(qapp, sandbox, fake_php, monkeypatch):
 
     win = MainWindow()
     win._set_theme("深色")
+    # 主题切换走「应用中…」过渡：跑事件循环直到延迟回调完成
+    loop = QEventLoop()
+    QTimer.singleShot(win.settings_page.BUSY_DELAY_MS + 100, loop.quit)
+    loop.exec()
     assert load_config()["ui"]["theme"] == "深色"
+
     win._set_font_size(14)
+    loop = QEventLoop()
+    QTimer.singleShot(100, loop.quit)
+    loop.exec()
     assert load_config()["ui"]["font_size"] == 14
 
 
@@ -176,6 +186,11 @@ def test_settings_tab_replaces_menubar_and_topbar(qapp, sandbox, fake_php, monke
     page = win.settings_page
     win.tabs.setCurrentWidget(page)
     page._theme_buttons["深色"].click()
+    from PyQt6.QtCore import QEventLoop, QTimer
+
+    loop = QEventLoop()
+    QTimer.singleShot(page.BUSY_DELAY_MS + 100, loop.quit)
+    loop.exec()
     assert load_config()["ui"]["theme"] == "深色"
     assert page._theme_buttons["深色"].property("role") == "primary"
 

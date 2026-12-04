@@ -188,3 +188,14 @@ def test_remove_success_event_reports_stopped_processes(
         e["level"] == "WARN" and "已删除" in e["message"] and "2 个 php-cgi" in e["message"]
         for e in added
     )
+
+
+def test_install_latest_switches_active_version(
+    qapp, sandbox, fake_php, page, monkeypatch
+):
+    page.mgr.use("8.3.36")
+    monkeypatch.setattr(page.mgr, "install_latest", lambda major, progress=None, cancel=None: "8.4.27")
+    ver = page._install_latest("8.4", None, None)
+    assert ver == "8.4.27"
+    assert page.mgr.active() == "8.4.27"
+

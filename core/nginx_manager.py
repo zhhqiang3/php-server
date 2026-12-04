@@ -24,6 +24,7 @@ class NginxManager:
     def __init__(self) -> None:
         self.sites = SiteManager()
         self.prefix = self.sites.nginx_dir
+        self._cache: list[tuple[str, str]] = []
 
     def exe(self) -> Path | None:
         local = self.prefix / "nginx.exe"
@@ -56,13 +57,18 @@ class NginxManager:
         m = re.search(r"nginx/(\d+\.\d+\.\d+)", (out.stderr or "") + (out.stdout or ""))
         return m.group(1) if m else None
 
-    def available(self) -> list[tuple[str, str]]:
+    def available(self, refresh: bool = True) -> list[tuple[str, str]]:
         """官网 Windows 版列表 [(版本, 下载地址)]，新版本在前。"""
+        cached = getattr(self, "_cache", None)
+        if not refresh and cached:
+            return list(cached)
         text = requests.get(DOWNLOAD_PAGE, timeout=30).text
         seen: dict[str, str] = {}
         for version in _VERSION_RE.findall(text):
             seen.setdefault(version, f"https://nginx.org/download/nginx-{version}.zip")
-        return sorted(seen.items(), key=lambda kv: _key(kv[0]), reverse=True)
+        result = sorted(seen.items(), key=lambda kv: _key(kv[0]), reverse=True)
+        self._cache = result
+        return list(result)
 
     def latest_stable(self) -> tuple[str, str] | None:
         """官网当前标注的 Stable version（找不到时退回列表最新版本）。"""
@@ -127,14 +133,15 @@ class NginxManager:
         except (ValueError, OSError):
             return False
         out = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {n}", "/NH"],
+            ["tasklist", "/FI", f"PID eq {n}", "/FI", "IMAGENAME eq nginx.exe", "/NH"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        return str(n) in (out.stdout or "")
+        stdout = out.stdout or ""
+        return "nginx.exe" in stdout.lower() and bool(re.search(rf"\b{n}\b", stdout))
 
     def start(self) -> None:
         exe = self.exe()
@@ -236,4 +243,4 @@ def _key(version: str) -> tuple:
 
 
 def nginx_dir() -> Path:
-    return resolve("data/nginx")
+    return resolve((load_config().get("nginx") or {}).get("dir", "data/nginx"))

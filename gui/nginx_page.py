@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core import events, system_metrics
+from core import events, i18n, system_metrics
 from core.nginx_manager import NginxManager
 from gui.ui import (
     PageHeader,
@@ -57,36 +57,40 @@ LEVEL_COLORS = {
 class NginxPage(QWidget):
     # vHost 行「配置」按钮：请求主窗口跳到站点页并选中该站点
     goto_site = pyqtSignal(str)
+    # 跨线程安全投递事件（如后台导入线程 publish 的事件）
+    _event_received = pyqtSignal(dict)
 
     def __init__(self) -> None:
         super().__init__()
         self.mgr = NginxManager()
+        self._vhost_widgets: list[tuple[int, int, QWidget]] = []
 
         # --- 安装区（未安装时显示） ---
         self.install_widget = card_panel()
         self.version_box = QComboBox()
         self.version_box.setMinimumWidth(160)
-        self.load_versions_btn = QPushButton("刷新版本列表")
+        self.load_versions_btn = QPushButton(i18n.tr("nginx.load_versions"))
         self.load_versions_btn.clicked.connect(self.load_versions)
-        install_btn = primary("下载并安装")
-        install_btn.clicked.connect(self.install)
+        self._install_btn = primary(i18n.tr("nginx.download_install"))
+        self._install_btn.clicked.connect(self.install)
 
         install_inner = QVBoxLayout(self.install_widget)
         install_inner.setContentsMargins(12, 12, 12, 12)
         install_inner.setSpacing(10)
-        install_title = QLabel("尚未安装 Nginx")
-        install_title.setStyleSheet("font-weight: 600; background: transparent; border: none;")
-        install_note = QLabel("从 nginx.org 下载一个 Windows 版安装到 data/nginx/，全程内联进度条。")
-        install_note.setStyleSheet("color: #888; background: transparent; border: none;")
+        self._install_title = QLabel(i18n.tr("nginx.install_title"))
+        self._install_title.setStyleSheet("font-weight: 600; background: transparent; border: none;")
+        self._install_note = QLabel(i18n.tr("nginx.install_note"))
+        self._install_note.setStyleSheet("color: #888; background: transparent; border: none;")
+        self._official_ver_lbl = QLabel(i18n.tr("nginx.official_version"))
         install_form = QHBoxLayout()
         install_form.setContentsMargins(0, 0, 0, 0)
         install_form.setSpacing(8)
-        install_form.addWidget(QLabel("官网版本"))
+        install_form.addWidget(self._official_ver_lbl)
         install_form.addWidget(self.version_box, 1)
         install_form.addWidget(self.load_versions_btn)
-        install_form.addWidget(install_btn)
-        install_inner.addWidget(install_title)
-        install_inner.addWidget(install_note)
+        install_form.addWidget(self._install_btn)
+        install_inner.addWidget(self._install_title)
+        install_inner.addWidget(self._install_note)
         install_inner.addLayout(install_form)
 
         # --- 管理区（已安装时显示） ---
@@ -95,18 +99,18 @@ class NginxPage(QWidget):
         self.state.setStyleSheet(
             "font-size: 13pt; font-weight: 600; background: transparent; border: none;"
         )
-        self.state_dot = dot("gray", "Nginx 运行状态")
-        self.state_badge = badge("未运行", "gray")
+        self.state_dot = dot("gray", i18n.tr("status.nginx_tip"))
+        self.state_badge = badge(i18n.tr("common.not_running"), "gray")
         self.path_label = QLabel(str(self.mgr.prefix))
         self.path_label.setStyleSheet("background: transparent; border: none;")
 
-        self.toggle_btn = primary("启动")
+        self.toggle_btn = primary(i18n.tr("common.start"))
         self.toggle_btn.clicked.connect(self.toggle_run)
-        reload_btn = QPushButton("重载")
-        reload_btn.clicked.connect(self.reload)
-        test_btn = QPushButton("测试配置")
-        test_btn.clicked.connect(self.test_config)
-        self.uninstall_btn = danger("卸载", "删除 data/nginx 整个目录")
+        self._reload_btn = QPushButton(i18n.tr("common.reload"))
+        self._reload_btn.clicked.connect(self.reload)
+        self._test_btn = QPushButton(i18n.tr("nginx.test_conf"))
+        self._test_btn.clicked.connect(self.test_config)
+        self.uninstall_btn = danger(i18n.tr("nginx.uninstall"), i18n.tr("nginx.uninstall_tip"))
         self.uninstall_btn.clicked.connect(self.uninstall)
 
         state_row = QHBoxLayout()
@@ -118,29 +122,32 @@ class NginxPage(QWidget):
 
         # 稿面信息格：键在上、值在下；全部来自真实进程/配置
         self.info_labels: dict[str, QLabel] = {}
+        self._info_captions: dict[str, QLabel] = {}
         info_grid = QGridLayout()
         info_grid.setContentsMargins(0, 4, 0, 4)
         info_grid.setHorizontalSpacing(18)
         info_grid.setVerticalSpacing(6)
         info_keys = [
-            ("内核版本", "版本架构"),
-            ("主进程 PID", "MASTER PID"),
-            ("安装根目录", "PREFIX"),
-            ("主配置文件", "CONF"),
-            ("已运行", "UPTIME"),
-            ("内存占用", "MEMORY"),
-            ("站点监听", "VHOSTS"),
+            ("内核版本", "nginx.info.arch"),
+            ("主进程 PID", "nginx.info.pid"),
+            ("安装根目录", "nginx.info.prefix"),
+            ("主配置文件", "nginx.info.conf"),
+            ("已运行", "nginx.info.uptime"),
+            ("内存占用", "nginx.info.memory"),
+            ("站点监听", "nginx.info.vhosts"),
         ]
-        for col, (key, caption) in enumerate(info_keys):
+        for col, (key, cap_key) in enumerate(info_keys):
             value = self.path_label if key == "安装根目录" else QLabel("—")
             if key != "安装根目录":
                 value.setStyleSheet("background: transparent; border: none;")
             self.info_labels[key] = value
+            cap_lbl = section_title(i18n.tr(cap_key))
+            self._info_captions[cap_key] = cap_lbl
             box = QWidget()
             box_layout = QVBoxLayout(box)
             box_layout.setContentsMargins(0, 0, 0, 0)
             box_layout.setSpacing(2)
-            box_layout.addWidget(section_title(caption))
+            box_layout.addWidget(cap_lbl)
             box_layout.addWidget(value)
             info_grid.addWidget(box, col // 4, col % 4, 1, 1)
 
@@ -159,7 +166,13 @@ class NginxPage(QWidget):
         # --- vHosts 表 ---
         self.vhost_table = QTableWidget(0, 5)
         self.vhost_table.setHorizontalHeaderLabels(
-            ["SERVER_NAME", "LISTEN (端口/协议)", "UPSTREAM (fastcgi_pass)", "状态", "快捷动作"]
+            [
+                i18n.tr("nginx.col.server"),
+                i18n.tr("nginx.col.listen"),
+                i18n.tr("nginx.col.upstream"),
+                i18n.tr("nginx.col.status"),
+                i18n.tr("nginx.col.actions"),
+            ]
         )
         self.vhost_table.verticalHeader().setVisible(False)
         self.vhost_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -172,7 +185,7 @@ class NginxPage(QWidget):
         self.vhost_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.vhost_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.vhost_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.vhost_table.setColumnWidth(4, 150)
+        self.vhost_table.setColumnWidth(4, 160)
         self.vhost_table.setMaximumHeight(180)
 
         vhost_card = card_panel()
@@ -181,45 +194,47 @@ class NginxPage(QWidget):
         vhost_layout.setSpacing(8)
         vhost_head = QHBoxLayout()
         vhost_head.setSpacing(8)
-        vhost_head.addWidget(section_title("站点监听 (vHosts & Upstream)"))
-        self.vhost_badge = badge("0 个已注册", "gray")
+        self._vhost_sec_lbl = section_title(i18n.tr("nginx.vhosts_section"))
+        vhost_head.addWidget(self._vhost_sec_lbl)
+        self.vhost_badge = badge(i18n.tr("nginx.vhosts_badge", n=0), "gray")
         vhost_head.addWidget(self.vhost_badge)
         vhost_head.addStretch(1)
         vhost_layout.addLayout(vhost_head)
         vhost_layout.addWidget(self.vhost_table)
-        vhost_hint = QLabel("来自各站点的 site.conf 片段；站点增删改后自动重载 Nginx")
-        vhost_hint.setStyleSheet("color: #8b8b8b; background: transparent; border: none;")
-        vhost_layout.addWidget(vhost_hint)
+        self._vhost_hint = QLabel(i18n.tr("nginx.vhosts_hint"))
+        self._vhost_hint.setStyleSheet("color: #8b8b8b; background: transparent; border: none;")
+        vhost_layout.addWidget(self._vhost_hint)
 
         # --- 最近事件（结构化事件流，非磁盘日志文本） ---
         self.download = DownloadBar()
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setFontFamily("Consolas")
-        self.log.setPlaceholderText("启动、重载、测试配置等操作会实时出现在这里")
+        self.log.setPlaceholderText(i18n.tr("nginx.events_placeholder"))
 
-        clear_events_btn = ghost("清空控制台")
-        clear_events_btn.clicked.connect(self.clear_events)
-        export_btn = ghost("导出")
-        export_btn.clicked.connect(self.export_events)
+        self._clear_events_btn = ghost(i18n.tr("nginx.clear_console"))
+        self._clear_events_btn.clicked.connect(self.clear_events)
+        self._export_btn = ghost(i18n.tr("common.export"))
+        self._export_btn.clicked.connect(self.export_events)
         events_card = card_panel()
         events_layout = QVBoxLayout(events_card)
         events_layout.setContentsMargins(12, 10, 12, 10)
         events_layout.setSpacing(8)
         events_head = QHBoxLayout()
         events_head.setSpacing(8)
-        events_head.addWidget(section_title("最近事件 (Event Log)"))
+        self._events_sec_lbl = section_title(i18n.tr("nginx.events_section"))
+        events_head.addWidget(self._events_sec_lbl)
         events_head.addWidget(badge("STREAMING", "green"))
         events_head.addStretch(1)
-        events_head.addWidget(clear_events_btn)
-        events_head.addWidget(export_btn)
+        events_head.addWidget(self._clear_events_btn)
+        events_head.addWidget(self._export_btn)
         events_layout.addLayout(events_head)
         events_layout.addWidget(self.log, 1)
 
         # --- 标题栏 ---
-        self.header = PageHeader("Nginx", "本地反向代理与虚拟主机服务")
+        self.header = PageHeader(i18n.tr("nginx.title"), i18n.tr("nginx.subtitle"))
         self.header.add_tag("vHosts / Reverse Proxy")
-        self.header.add_actions([test_btn, reload_btn, self.toggle_btn, self.uninstall_btn])
+        self.header.add_actions([self._test_btn, self._reload_btn, self.toggle_btn, self.uninstall_btn])
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
@@ -231,20 +246,57 @@ class NginxPage(QWidget):
         layout.addWidget(vhost_card, 1)
         layout.addWidget(events_card, 1)
 
+        self._event_received.connect(self._render_event)
         events.subscribe(self._on_event)
+        self.render_events()
+        self.refresh()
+
+    def retranslate(self) -> None:
+        self.header.title.setText(i18n.tr("nginx.title"))
+        self.load_versions_btn.setText(i18n.tr("nginx.load_versions"))
+        self._install_btn.setText(i18n.tr("nginx.download_install"))
+        self._install_title.setText(i18n.tr("nginx.install_title"))
+        self._install_note.setText(i18n.tr("nginx.install_note"))
+        self._official_ver_lbl.setText(i18n.tr("nginx.official_version"))
+        self.state_dot.setToolTip(i18n.tr("status.nginx_tip"))
+        self._reload_btn.setText(i18n.tr("common.reload"))
+        self._test_btn.setText(i18n.tr("nginx.test_conf"))
+        self.uninstall_btn.setText(i18n.tr("nginx.uninstall"))
+        self.uninstall_btn.setToolTip(i18n.tr("nginx.uninstall_tip"))
+        for cap_key, lbl in self._info_captions.items():
+            lbl.setText(i18n.tr(cap_key))
+        self.vhost_table.setHorizontalHeaderLabels(
+            [
+                i18n.tr("nginx.col.server"),
+                i18n.tr("nginx.col.listen"),
+                i18n.tr("nginx.col.upstream"),
+                i18n.tr("nginx.col.status"),
+                i18n.tr("nginx.col.actions"),
+            ]
+        )
+        self._vhost_sec_lbl.setText(i18n.tr("nginx.vhosts_section"))
+        self._vhost_hint.setText(i18n.tr("nginx.vhosts_hint"))
+        self._events_sec_lbl.setText(i18n.tr("nginx.events_section"))
+        self.log.setPlaceholderText(i18n.tr("nginx.events_placeholder"))
+        self._clear_events_btn.setText(i18n.tr("nginx.clear_console"))
+        self._export_btn.setText(i18n.tr("common.export"))
+        self.download.retranslate()
         self.render_events()
         self.refresh()
 
     # ---------- 事件流 ----------
 
-    def _on_event(self, _event: dict) -> None:
+    def _on_event(self, event: dict) -> None:
+        self._event_received.emit(event)
+
+    def _render_event(self, _event: dict) -> None:
         self.render_events()
 
     def render_events(self) -> None:
         items = events.history(200)
         if not items:
             self.log.setHtml(
-                '<span style="color:#8b8b8b;">暂无事件 · 启动、重载、测试配置等操作会实时出现在这里</span>'
+                f'<span style="color:#8b8b8b;">{escape(i18n.tr("nginx.events_empty"))}</span>'
             )
             return
         lines = []
@@ -265,7 +317,10 @@ class NginxPage(QWidget):
 
     def export_events(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出事件", "lanstack-events.log", "日志文件 (*.log);;文本文件 (*.txt)"
+            self,
+            i18n.tr("nginx.export_events_title"),
+            "lanstack-events.log",
+            i18n.tr("nginx.log_filter"),
         )
         if not path:
             return
@@ -275,9 +330,9 @@ class NginxPage(QWidget):
         try:
             Path(path).write_text(text + "\n", encoding="utf-8")
         except OSError as exc:
-            QMessageBox.critical(self, "导出失败", str(exc))
+            QMessageBox.critical(self, i18n.tr("common.export_failed"), str(exc))
             return
-        self._status(f"事件已导出到 {path}")
+        self._status(i18n.tr("nginx.events_exported", path=path))
 
     def _append(self, text: str) -> None:
         """兼容旧调用：把一行输出转成带级别/来源的结构化事件。"""
@@ -305,21 +360,23 @@ class NginxPage(QWidget):
         self.install_widget.setVisible(not installed)
         self.manage_widget.setVisible(installed)
         if not installed:
-            self.header.set_subtitle("尚未安装 —— 选择官网版本后点「下载并安装」")
+            self.header.set_subtitle(i18n.tr("nginx.subtitle_uninstalled"))
             return
-        version = self.mgr.version() or "未知版本"
+        version = self.mgr.version() or i18n.tr("common.unknown_version")
         running = self.mgr.running()
-        state = "运行中" if running else "未运行"
-        self.state.setText(f"已安装 Nginx {version}    {state}")
+        state = i18n.tr("common.running" if running else "common.not_running")
+        self.state.setText(i18n.tr("nginx.installed_state", version=version, state=state))
         self.state_dot.setProperty("kind", "green" if running else "gray")
         restyle(self.state_dot)
-        self.state_badge.setText("Daemon · 运行中" if running else "未运行")
+        self.state_badge.setText(
+            i18n.tr("nginx.daemon_running") if running else i18n.tr("common.not_running")
+        )
         self.state_badge.setProperty("kind", "green" if running else "gray")
         restyle(self.state_badge)
         self._update_toggle_btn(running)
-        self.header.set_subtitle(f"Nginx {version} · {state}")
+        self.header.set_subtitle(i18n.tr("nginx.subtitle_ver", version=version, state=state))
 
-        proc = self._nginx_process()
+        proc = self._nginx_process() if running else None
         self.info_labels["内核版本"].setText(f"Nginx {version} (Windows x64)")
         self.info_labels["主进程 PID"].setText(str(proc["pid"]) if proc else "—")
         self.path_label.setText(str(self.mgr.prefix))
@@ -333,9 +390,9 @@ class NginxPage(QWidget):
         rows = self._load_vhosts()
         ports = sorted({r[2] for r in rows if r[2]})
         self.info_labels["站点监听"].setText(
-            f"{len(rows)} 个 · 端口 {', '.join(ports[:4]) or '—'}"
+            i18n.tr("nginx.vhosts_summary", n=len(rows), ports=", ".join(ports[:4]) or "—")
         )
-        self.vhost_badge.setText(f"{len(rows)} 个已注册")
+        self.vhost_badge.setText(i18n.tr("nginx.vhosts_badge", n=len(rows)))
 
     def _nginx_process(self) -> dict | None:
         """从 nginx.pid 读主进程号，再取真实的运行时长/内存；取不到返回 None。"""
@@ -363,33 +420,41 @@ class NginxPage(QWidget):
         except Exception:  # noqa: BLE001 — 站点信息读不到就留空表
             rows = []
         running = self.mgr.running()
+        for r, c, w in self._vhost_widgets:
+            self.vhost_table.setCellWidget(r, c, None)
+            w.hide()
+            w.deleteLater()
+        self._vhost_widgets.clear()
         self.vhost_table.setRowCount(len(rows))
         for i, (name, host, port, cgi) in enumerate(rows):
             self.vhost_table.setItem(i, 0, QTableWidgetItem(host))
             self.vhost_table.setItem(i, 1, QTableWidgetItem(f"{port} (HTTP)"))
             self.vhost_table.setItem(i, 2, QTableWidgetItem(f"127.0.0.1:{cgi}"))
             self.vhost_table.setItem(
-                i, 3, QTableWidgetItem("正常代理" if running else "已停止")
+                i,
+                3,
+                QTableWidgetItem(i18n.tr("nginx.proxy_ok" if running else "common.stopped")),
             )
             wrap = QWidget()
             row_l = QHBoxLayout(wrap)
             row_l.setContentsMargins(0, 2, 0, 2)
             row_l.setSpacing(2)
-            test_btn = ghost("测试")
-            test_btn.setToolTip(f"检查 {host} 所在 Nginx 配置")
+            test_btn = ghost(i18n.tr("nginx.row.test"))
+            test_btn.setToolTip(i18n.tr("nginx.row.test_tip", host=host))
             test_btn.clicked.connect(lambda _checked=False, h=host: self._test_vhost(h))
-            open_btn = ghost("打开")
-            open_btn.setToolTip(f"浏览器访问 http://{host}:{port}/")
+            open_btn = ghost(i18n.tr("common.open"))
+            open_btn.setToolTip(i18n.tr("nginx.row.open_tip", host=host, port=port))
             open_btn.clicked.connect(
                 lambda _checked=False, h=host, p=port: webbrowser.open(f"http://{h}:{p}/")
             )
-            cfg_btn = ghost("配置")
-            cfg_btn.setToolTip("跳到站点页编辑该站点的配置片段")
+            cfg_btn = ghost(i18n.tr("nginx.row.cfg"))
+            cfg_btn.setToolTip(i18n.tr("nginx.row.cfg_tip"))
             cfg_btn.clicked.connect(lambda _checked=False, n=name: self.goto_site.emit(n))
             for btn in (test_btn, open_btn, cfg_btn):
-                btn.setFixedWidth(42)
+                btn.setMinimumWidth(42)
                 row_l.addWidget(btn)
             self.vhost_table.setCellWidget(i, 4, wrap)
+            self._vhost_widgets.append((i, 4, wrap))
         return rows
 
     def _test_vhost(self, host: str) -> None:
@@ -412,7 +477,7 @@ class NginxPage(QWidget):
 
     def _update_toggle_btn(self, running: bool) -> None:
         """启动/停止共用一个按钮，按状态切换文案与样式。"""
-        self.toggle_btn.setText("停止" if running else "启动")
+        self.toggle_btn.setText(i18n.tr("common.stop" if running else "common.start"))
         role = "danger" if running else "primary"
         self.toggle_btn.setProperty("role", role)
         restyle(self.toggle_btn)
@@ -423,10 +488,10 @@ class NginxPage(QWidget):
         try:
             versions = self.mgr.available()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "获取版本失败", exc)
+            _err(self, i18n.tr("nginx.msg.fetch_fail"), exc)
             return
         if not versions:
-            QMessageBox.warning(self, "提示", "nginx.org 上没有解析到 Windows 版本")
+            QMessageBox.warning(self, i18n.tr("common.tip"), i18n.tr("nginx.msg.no_win_ver"))
             return
         self.version_box.clear()
         for version, _url in versions:
@@ -434,6 +499,9 @@ class NginxPage(QWidget):
         self._append(f"官网可下载版本：{', '.join(v for v, _ in versions[:10])} …")
 
     def install(self) -> None:
+        if self.download.task is not None and self.download.task.isRunning():
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("common.download_busy"))
+            return
         if not self.version_box.count():
             self.load_versions()
             if not self.version_box.count():
@@ -455,12 +523,14 @@ class NginxPage(QWidget):
     def _installed(self, version: str) -> None:
         self.refresh()
         self._append(f"已安装 Nginx {version} 到 {self.mgr.prefix}")
-        QMessageBox.information(self, "安装完成", f"Nginx {version} 已安装")
+        QMessageBox.information(
+            self, i18n.tr("php.msg.install_done_title"), i18n.tr("nginx.msg.install_done", version=version)
+        )
 
     def _failed(self, msg: str) -> None:
-        self.download.reset("失败")
+        self.download.reset(i18n.tr("common.failed"))
         self._append(f"失败：{msg}")
-        _err(self, "安装失败", Exception(msg))
+        _err(self, i18n.tr("nginx.msg.install_fail"), Exception(msg))
 
     # ---------- 卸载 ----------
 
@@ -468,18 +538,15 @@ class NginxPage(QWidget):
         version = self.mgr.version() or ""
         answer = QMessageBox.question(
             self,
-            "卸载 Nginx",
-            f"卸载 Nginx {version}？\n\n"
-            "· 程序目录 data/nginx 会被整个删除\n"
-            "· 运行中会先自动停止\n"
-            "· 各站点的配置片段保留，重装后自动恢复\n",
+            i18n.tr("nginx.msg.uninstall_title"),
+            i18n.tr("nginx.msg.uninstall_confirm", version=version),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
         try:
             self.mgr.uninstall()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "卸载失败", exc)
+            _err(self, i18n.tr("nginx.msg.uninstall_fail"), exc)
             return
         self._append(f"已卸载 Nginx {version}")
         self.refresh()
@@ -491,26 +558,26 @@ class NginxPage(QWidget):
         if self.mgr.running():
             try:
                 self.mgr.stop()
-                events.publish("SYSTEM", "nginx", "Nginx 已停止")
+                events.publish("SYSTEM", "nginx", i18n.tr("site.msg.nginx_stopped"))
             except Exception as exc:  # noqa: BLE001
                 events.publish("ERROR", "nginx", f"停止失败：{exc}")
-                _err(self, "停止失败", exc)
+                _err(self, i18n.tr("site.msg.stop_fail"), exc)
         else:
             try:
                 self.mgr.start()
-                events.publish("SUCCESS", "nginx", "Nginx 已启动")
+                events.publish("SUCCESS", "nginx", i18n.tr("site.msg.nginx_started"))
             except Exception as exc:  # noqa: BLE001
                 self._append(str(exc))
-                _err(self, "启动失败", exc)
+                _err(self, i18n.tr("site.msg.start_fail"), exc)
         self.refresh()
 
     def reload(self) -> None:
         try:
             self.mgr.reload()
-            events.publish("SUCCESS", "nginx", "配置已重载并生效")
+            events.publish("SUCCESS", "nginx", i18n.tr("site.msg.reloaded"))
         except Exception as exc:  # noqa: BLE001
             self._append(str(exc))
-            _err(self, "重载失败", exc)
+            _err(self, i18n.tr("site.msg.reload_fail"), exc)
         self.refresh()
 
     def test_config(self) -> None:
@@ -518,10 +585,10 @@ class NginxPage(QWidget):
             output = self.mgr.test_config()
         except Exception as exc:  # noqa: BLE001
             self._append(str(exc))
-            _err(self, "配置有误", exc)
+            _err(self, i18n.tr("site.msg.conf_invalid"), exc)
             return
-        self._append(output or "nginx -t 通过")
-        self._status("nginx -t 通过 · 配置正常")
+        self._append(output or i18n.tr("site.msg.nginx_t_ok"))
+        self._status(i18n.tr("nginx.msg.test_ok_status"))
 
 
 def _err(parent, title: str, exc: Exception) -> None:

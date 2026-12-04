@@ -9,14 +9,18 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
+
+from core import i18n
 
 
 def _accent(dark: bool) -> str:
@@ -46,9 +50,12 @@ def build_stylesheet(dark: bool) -> str:
     win_bg = "#1e1e1e" if dark else "#f2f3f5"
     sel_bg = "rgba(63,146,217,0.30)" if dark else "rgba(47,111,181,0.18)"
     accent_bg = "rgba(63,146,217,0.16)" if dark else "rgba(47,111,181,0.10)"
+    accent_border = "rgba(63,146,217,0.38)" if dark else "rgba(47,111,181,0.30)"
     muted_bg = "rgba(139,139,139,0.14)" if dark else "rgba(122,122,122,0.12)"
     warning = "#e5b567" if dark else "#b7791f"
-    row_bg = "rgba(0,0,0,0.25)" if dark else "rgba(0,0,0,0.05)"
+    row_bg = "#222222" if dark else "rgba(0,0,0,0.035)"
+    row_border = "rgba(255,255,255,0.05)" if dark else "rgba(0,0,0,0.06)"
+    subtle_line = "rgba(255,255,255,0.07)" if dark else "rgba(0,0,0,0.08)"
 
     return f"""
     QPushButton {{
@@ -169,9 +176,6 @@ def build_stylesheet(dark: bool) -> str:
         border: 1px solid {line};
         border-radius: 8px;
     }}
-    QFrame[card="true"]:hover {{
-        border-color: {accent};
-    }}
     QLabel#cardTitle {{
         font-size: 12pt;
         font-weight: 600;
@@ -225,7 +229,7 @@ def build_stylesheet(dark: bool) -> str:
     }}
     QFrame[divider="true"] {{
         border: none;
-        border-top: 1px solid {line};
+        border-top: 1px solid {subtle_line};
         max-height: 1px;
         background: transparent;
     }}
@@ -369,17 +373,34 @@ def build_stylesheet(dark: bool) -> str:
 
     /* ---------- 徽标 / 状态点 / 横幅 ---------- */
     QLabel[badge="true"] {{
-        border-radius: 9px;
-        padding: 1px 10px;
+        border-radius: 10px;
+        padding: 2px 10px;
         font-size: 8pt;
         font-weight: 600;
         background: {muted_bg};
+        border: 1px solid transparent;
         color: {muted};
     }}
-    QLabel[badge="true"][kind="blue"] {{ background: {accent_bg}; color: {accent}; }}
-    QLabel[badge="true"][kind="green"] {{ background: {on_bg}; color: {on_text}; }}
-    QLabel[badge="true"][kind="red"] {{ background: rgba(224,108,108,0.16); color: {danger}; }}
-    QLabel[badge="true"][kind="yellow"] {{ background: rgba(229,181,103,0.16); color: {warning}; }}
+    QLabel[badge="true"][kind="blue"] {{
+        background: {accent_bg};
+        border-color: {accent_border};
+        color: {accent};
+    }}
+    QLabel[badge="true"][kind="green"] {{
+        background: {on_bg};
+        border-color: rgba(46,204,113,0.32);
+        color: {on_text};
+    }}
+    QLabel[badge="true"][kind="red"] {{
+        background: rgba(224,108,108,0.16);
+        border-color: rgba(224,108,108,0.35);
+        color: {danger};
+    }}
+    QLabel[badge="true"][kind="yellow"] {{
+        background: rgba(229,181,103,0.16);
+        border-color: rgba(229,181,103,0.35);
+        color: {warning};
+    }}
 
     QLabel[dot="true"] {{
         min-width: 8px; max-width: 8px;
@@ -412,26 +433,63 @@ def build_stylesheet(dark: bool) -> str:
         color: {muted};
         font-size: 8pt;
         font-weight: 600;
-        letter-spacing: 1px;
+        letter-spacing: 0.8px;
         background: transparent; border: none;
     }}
 
     QLabel[titleTag="true"] {{
         background: {muted_bg};
+        border: 1px solid {line};
         color: {muted};
-        border-radius: 4px;
-        padding: 1px 8px;
-        font-size: 8pt;
-        background-clip: content;
+        border-radius: 10px;
+        padding: 1px 9px;
+        font-size: 7.5pt;
+        font-weight: 600;
+        letter-spacing: 0.5px;
     }}
 
     QLabel[monoChip="true"] {{
         background: {input_bg};
+        border: 1px solid {line};
         color: {muted};
-        border-radius: 3px;
-        padding: 1px 6px;
+        border-radius: 4px;
+        padding: 1px 7px;
         font-family: "JetBrains Mono", "Consolas";
         font-size: 8pt;
+    }}
+
+    QLabel[role="muted"] {{
+        color: {muted};
+        background: transparent;
+        border: none;
+    }}
+    QLabel[role="mono"] {{
+        font-family: "JetBrains Mono", "Consolas";
+        color: {card_title};
+        background: transparent;
+        border: none;
+    }}
+    QLabel[role="mono-muted"] {{
+        font-family: "JetBrains Mono", "Consolas";
+        color: {muted};
+        font-size: 8.5pt;
+        background: transparent;
+        border: none;
+    }}
+    QLabel[role="strong"] {{
+        font-weight: 600;
+        color: {card_title};
+        background: transparent;
+        border: none;
+    }}
+    QLabel#linkAction {{
+        color: {accent};
+        background: transparent;
+        border: none;
+        padding: 2px 4px;
+    }}
+    QLabel#linkAction:hover {{
+        color: {accent_hover};
     }}
 
     QFrame[cardPanel="true"] {{
@@ -441,7 +499,7 @@ def build_stylesheet(dark: bool) -> str:
     }}
     QFrame[rowCard="true"] {{
         background: {row_bg};
-        border: none;
+        border: 1px solid {row_border};
         border-radius: 6px;
     }}
     """
@@ -482,15 +540,24 @@ def ghost(text: str, tooltip: str = "") -> QPushButton:
 class Switch(QPushButton):
     """开关按钮：代替「状态文字 + 下拉框」的组合，避免同一个信息显示两遍。"""
 
-    def __init__(self, text_on: str = "已启用", text_off: str = "未启用") -> None:
+    def __init__(self, text_on: str | None = None, text_off: str | None = None) -> None:
         super().__init__()
-        self.text_on = text_on
-        self.text_off = text_off
+        self._custom_on = text_on
+        self._custom_off = text_off
+        self.text_on = text_on if text_on is not None else i18n.tr("common.enabled")
+        self.text_off = text_off if text_off is not None else i18n.tr("common.disabled")
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedWidth(84)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.toggled.connect(lambda _on: self._restyle())
+        self._restyle()
+
+    def retranslate(self) -> None:
+        if self._custom_on is None:
+            self.text_on = i18n.tr("common.enabled")
+        if self._custom_off is None:
+            self.text_off = i18n.tr("common.disabled")
         self._restyle()
 
     def _restyle(self) -> None:
@@ -509,8 +576,15 @@ class Card(QFrame):
 
     clicked = pyqtSignal()
 
-    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        title: str,
+        parent: QWidget | None = None,
+        *,
+        compact: bool = False,
+    ) -> None:
         super().__init__(parent)
+        self._compact = compact
         self.setProperty("card", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -525,41 +599,79 @@ class Card(QFrame):
 
         self.body = QLabel("")
         self.body.setObjectName("cardBody")
-        self.body.setWordWrap(True)
+        self.body.setWordWrap(not compact)
 
         self.actions = QWidget()
         self.actions_layout = QHBoxLayout(self.actions)
         self.actions_layout.setContentsMargins(0, 0, 0, 0)
         self.actions_layout.setSpacing(8)
-
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(12)
-        title_row.addWidget(self.title_label)
-        title_row.addWidget(self.badge_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        title_row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignTop)
-        title_row.addStretch(1)
-        title_row.addWidget(self.dot_label, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 12)
-        layout.setSpacing(6)
-        layout.addLayout(title_row)
-        layout.addWidget(self.body)
+        self.actions.setVisible(False)
 
         # 行容器 / 底部操作条（设计稿的卡片富内容），有内容时才显示
         self.rows_container = QWidget()
         self.rows_layout = QVBoxLayout(self.rows_container)
-        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setContentsMargins(0, 2, 0, 0)
         self.rows_layout.setSpacing(6)
         self.rows_container.setVisible(False)
+
+        self.footer_divider = QFrame()
+        self.footer_divider.setProperty("divider", True)
+        self.footer_divider.setVisible(False)
+
         self.footer = QWidget()
         self.footer_layout = QHBoxLayout(self.footer)
-        self.footer_layout.setContentsMargins(0, 2, 0, 0)
+        self.footer_layout.setContentsMargins(0, 0 if compact else 4, 0, 0)
         self.footer_layout.setSpacing(8)
         self.footer.setVisible(False)
-        layout.addWidget(self.rows_container)
-        layout.addWidget(self.footer)
+
+        if compact:
+            row = QHBoxLayout(self)
+            row.setContentsMargins(16, 11, 16, 11)
+            row.setSpacing(10)
+            row.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(self.badge_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(self.dot_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(self.body, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addStretch(1)
+            row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(self.footer, 0, Qt.AlignmentFlag.AlignVCenter)
+        else:
+            title_row = QHBoxLayout()
+            title_row.setContentsMargins(0, 0, 0, 0)
+            title_row.setSpacing(8)
+            title_row.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            title_row.addWidget(self.badge_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            title_row.addWidget(self.dot_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            title_row.addStretch(1)
+            title_row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(16, 14, 16, 14)
+            layout.setSpacing(8)
+            layout.addLayout(title_row)
+            layout.addWidget(self.body)
+            layout.addWidget(self.rows_container)
+            layout.addStretch(1)
+            layout.addWidget(self.footer_divider)
+            layout.addWidget(self.footer)
+
+        # 悬浮反馈：border 变色已去掉，改为轻微「抬起」阴影（不改布局，无重排抖动）
+        self._hover_shadow = QGraphicsDropShadowEffect(self)
+        self._hover_shadow.setOffset(0, 2)
+        self._hover_shadow.setBlurRadius(16)
+        shadow = QColor(0, 0, 0)
+        shadow.setAlpha(60)
+        self._hover_shadow.setColor(shadow)
+        self._hover_shadow.setEnabled(False)
+        self.setGraphicsEffect(self._hover_shadow)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        self._hover_shadow.setEnabled(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        self._hover_shadow.setEnabled(False)
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 — Qt 命名
         if event.button() == Qt.MouseButton.LeftButton:
@@ -567,6 +679,7 @@ class Card(QFrame):
         super().mouseReleaseEvent(event)
 
     def add_action(self, btn: QPushButton) -> QPushButton:
+        self.actions.setVisible(True)
         self.actions_layout.addWidget(btn)
         return btn
 
@@ -586,11 +699,16 @@ class Card(QFrame):
     def add_footer(self, widget: QWidget) -> QWidget:
         """底部操作条（设计稿卡片的 footer 按钮行）。"""
         self.footer.setVisible(True)
+        if not self._compact:
+            self.footer_divider.setVisible(True)
         self.footer_layout.addWidget(widget)
         return widget
 
     def add_footer_stretch(self) -> None:
+        if self._compact:
+            return
         self.footer.setVisible(True)
+        self.footer_divider.setVisible(True)
         self.footer_layout.addStretch(1)
 
     def set_badge(self, text: str, kind: str = "gray") -> None:
@@ -625,7 +743,7 @@ class PageHeader(QWidget):
 
         self.breadcrumb = QWidget()
         self.breadcrumb.setVisible(False)
-        self.back_btn = ghost("← 返回")
+        self.back_btn = ghost(i18n.tr("common.back"))
         self.crumb_label = QLabel("")
         self.crumb_label.setStyleSheet("color: #888;")
         crumb_row = QHBoxLayout(self.breadcrumb)
@@ -649,24 +767,34 @@ class PageHeader(QWidget):
         self.actions_layout.setContentsMargins(0, 0, 0, 0)
         self.actions_layout.setSpacing(8)
 
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(10)
-        title_row.addWidget(self.title)
-        title_row.addWidget(self.subtitle, 1)
-        title_row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignTop)
-
-        # 标题旁的小芯片（vHosts、CLI/FastCGI 等设计稿 tag），插在标题右侧
+        # 标题旁的小芯片（vHosts、CLI/FastCGI、DAEMON ACTIVE 等设计稿 tag）
         self._tags: list[QLabel] = []
         self._tags_row = QHBoxLayout()
-        self._tags_row.setContentsMargins(0, 2, 0, 0)
+        self._tags_row.setContentsMargins(0, 0, 0, 0)
         self._tags_row.setSpacing(6)
-        title_row.insertSpacing(1, 8)
-        title_row.insertLayout(2, self._tags_row)
+
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(10)
+        heading_row.addWidget(self.title, 0, Qt.AlignmentFlag.AlignVCenter)
+        heading_row.addLayout(self._tags_row)
+        heading_row.addStretch(1)
+
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(3)
+        left_col.addLayout(heading_row)
+        left_col.addWidget(self.subtitle)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(12)
+        title_row.addLayout(left_col, 1)
+        title_row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignVCenter)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(8)
         layout.addWidget(self.breadcrumb)
         layout.addLayout(title_row)
 

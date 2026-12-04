@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import webbrowser
+from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -23,6 +24,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core import i18n
 from core.cgi_manager import CgiManager
 from core.hosts_manager import is_local_domain
 from core.nginx_manager import NginxManager
@@ -43,7 +45,14 @@ class SitePage(QWidget):
         # --- 站点列表（设计稿：搜索框 + 计数徽标 + 6 列表格） ---
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
-            ["名称", "域名", "端口", "PHP 版本", "状态", "fastcgi"]
+            [
+                i18n.tr("site.col.name"),
+                i18n.tr("site.col.host"),
+                i18n.tr("site.col.port"),
+                i18n.tr("site.col.php"),
+                i18n.tr("site.col.status"),
+                i18n.tr("site.col.fastcgi"),
+            ]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -53,25 +62,25 @@ class SitePage(QWidget):
         self.table.doubleClicked.connect(self.edit)
 
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索站点名称、域名或端口…")
+        self.search.setPlaceholderText(i18n.tr("site.search_placeholder"))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _t: self.refresh())
-        self.count_badge = badge("0 个站点", "gray")
+        self.count_badge = badge(i18n.tr("home.sites_count", n=0), "gray")
 
-        add_btn = primary("新增站点…")
-        add_btn.clicked.connect(self.add)
-        edit_btn = QPushButton("编辑…")
-        edit_btn.clicked.connect(self.edit)
-        del_btn = danger("删除所选")
-        del_btn.clicked.connect(self.remove)
-        open_btn = QPushButton("打开")
-        open_btn.setToolTip("用默认浏览器打开选中的站点")
-        open_btn.clicked.connect(self.open_site)
+        self._add_btn = primary(i18n.tr("home.add_site"))
+        self._add_btn.clicked.connect(self.add)
+        self._edit_btn = QPushButton(i18n.tr("common.edit"))
+        self._edit_btn.clicked.connect(self.edit)
+        self._del_btn = danger(i18n.tr("site.delete_selected"))
+        self._del_btn.clicked.connect(self.remove)
+        self._open_btn = QPushButton(i18n.tr("common.open"))
+        self._open_btn.setToolTip(i18n.tr("site.open_tip"))
+        self._open_btn.clicked.connect(self.open_site)
 
         buttons = QHBoxLayout()
         buttons.setContentsMargins(10, 8, 10, 10)
         buttons.setSpacing(8)
-        for b in (edit_btn, open_btn, del_btn):
+        for b in (self._edit_btn, self._open_btn, self._del_btn):
             buttons.addWidget(b)
         buttons.addStretch(1)
 
@@ -89,51 +98,55 @@ class SitePage(QWidget):
         left_layout.addLayout(search_row)
         left_layout.addWidget(self.table, 1)
         left_layout.addLayout(buttons)
-        table_hint = QLabel("提示：单击站点行查看右侧详情与 Nginx 配置片段，双击可编辑")
-        table_hint.setStyleSheet(
+        self._table_hint = QLabel(i18n.tr("site.table_hint"))
+        self._table_hint.setStyleSheet(
             "color: #8b8b8b; background: transparent; border: none; padding: 0 10px 8px;"
         )
-        left_layout.addWidget(table_hint)
+        left_layout.addWidget(self._table_hint)
 
         # --- 右栏：站点详情 + 配置片段（卡片容器） ---
         self.detail_rows: dict[str, QLabel] = {}
+        self._detail_field_labels: dict[str, QLabel] = {}
         detail_box = QWidget()
         detail_form = QFormLayout(detail_box)
         detail_form.setContentsMargins(0, 0, 0, 0)
         detail_form.setHorizontalSpacing(18)
         detail_form.setVerticalSpacing(6)
-        for key, label in (
-            ("host", "绑定域名"),
-            ("port", "监听端口"),
-            ("root", "网站根目录"),
-            ("php", "PHP 版本"),
-            ("cgi", "php-cgi 端口"),
+        for key, tr_key in (
+            ("host", "site.detail.host"),
+            ("port", "site.detail.port"),
+            ("root", "site.detail.root"),
+            ("php", "site.detail.php"),
+            ("cgi", "site.detail.cgi"),
         ):
+            lbl = QLabel(i18n.tr(tr_key))
             value = QLabel("—")
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self._detail_field_labels[key] = lbl
             self.detail_rows[key] = value
-            detail_form.addRow(QLabel(label), value)
+            detail_form.addRow(lbl, value)
         self.detail_badge = badge("", "gray")
-        detail_form.addRow(QLabel("状态"), self.detail_badge)
+        self._detail_status_lbl = QLabel(i18n.tr("site.detail.status"))
+        detail_form.addRow(self._detail_status_lbl, self.detail_badge)
         detail_box.setVisible(False)
         self.detail_box = detail_box
 
-        self.conf_title = QLabel("Nginx 配置片段")
+        self.conf_title = QLabel(i18n.tr("site.conf_title_empty"))
         self.conf_title.setStyleSheet("font-weight: 600; background: transparent;")
         self.conf = QTextEdit()
         self.conf.setFontFamily("Consolas")
         self.conf.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
-        save_conf_btn = primary("保存配置")
-        save_conf_btn.clicked.connect(self.save_conf)
-        reload_conf_btn = QPushButton("重新读取")
-        reload_conf_btn.clicked.connect(self._load_selected)
-        test_btn = QPushButton("测试 Nginx 配置")
-        test_btn.clicked.connect(self.test_config)
+        self._save_conf_btn = primary(i18n.tr("site.save_conf"))
+        self._save_conf_btn.clicked.connect(self.save_conf)
+        self._reload_conf_btn = QPushButton(i18n.tr("site.reload_conf_file"))
+        self._reload_conf_btn.clicked.connect(self._load_selected)
+        self._test_btn = QPushButton(i18n.tr("site.test_nginx"))
+        self._test_btn.clicked.connect(self.test_config)
 
         conf_buttons = QHBoxLayout()
         conf_buttons.setContentsMargins(10, 0, 10, 10)
         conf_buttons.setSpacing(8)
-        for b in (save_conf_btn, reload_conf_btn, test_btn):
+        for b in (self._save_conf_btn, self._reload_conf_btn, self._test_btn):
             conf_buttons.addWidget(b)
         conf_buttons.addStretch(1)
 
@@ -147,34 +160,36 @@ class SitePage(QWidget):
         conf_layout.addLayout(conf_buttons)
 
         # --- 底部控制条：Nginx 与 php-cgi 的状态 + 启停 ---
-        self.toggle_btn = primary("启动 Nginx")
+        self.toggle_btn = primary(i18n.tr("site.start_nginx"))
         self.toggle_btn.clicked.connect(self.toggle_nginx)
-        reload_btn = QPushButton("重载配置")
-        reload_btn.clicked.connect(self.reload)
-        self.cgi_check = QCheckBox("启动时同时拉起 php-cgi")
+        self._reload_btn = QPushButton(i18n.tr("common.reload_conf"))
+        self._reload_btn.clicked.connect(self.reload)
+        self.cgi_check = QCheckBox(i18n.tr("site.cgi_check"))
         self.cgi_check.setChecked(True)
-        self.cgi_info = QLabel("php-cgi：未运行")
+        self.cgi_info = QLabel(i18n.tr("site.cgi_not_running"))
         self.cgi_info.setStyleSheet("color: #888; background: transparent; border: none;")
-        self.nginx_dot = dot("gray", "Nginx 运行状态")
+        self.nginx_dot = dot("gray", i18n.tr("status.nginx_tip"))
 
         nginx_group = QHBoxLayout()
         nginx_group.setSpacing(8)
         nginx_group.addWidget(self.nginx_dot)
         nginx_group.addWidget(_group_label("Nginx"))
         nginx_group.addWidget(self.toggle_btn)
-        nginx_group.addWidget(reload_btn)
+        nginx_group.addWidget(self._reload_btn)
 
         cgi_group = QHBoxLayout()
         cgi_group.setSpacing(8)
         cgi_group.addWidget(_group_label("php-cgi"))
-        for label, slot in (
-            ("启动", self.start_cgi),
-            ("重启", self.restart_cgi),
-            ("停止", self.stop_cgi),
+        self._cgi_btns: list[tuple[str, QPushButton]] = []
+        for tr_key, slot in (
+            ("common.start", self.start_cgi),
+            ("common.restart", self.restart_cgi),
+            ("common.stop", self.stop_cgi),
         ):
-            btn = QPushButton(label)
+            btn = QPushButton(i18n.tr(tr_key))
             btn.clicked.connect(slot)
             cgi_group.addWidget(btn)
+            self._cgi_btns.append((tr_key, btn))
 
         controls = QHBoxLayout()
         controls.setContentsMargins(12, 8, 12, 8)
@@ -194,8 +209,8 @@ class SitePage(QWidget):
         split.setSizes([520, 460])
 
         # 标题栏右侧放「新增站点」，列表下方留行内操作
-        self.header = PageHeader("站点", "本地 Nginx 站点、域名与 PHP 版本")
-        self.header.add_action(add_btn)
+        self.header = PageHeader(i18n.tr("site.title"), i18n.tr("site.subtitle"))
+        self.header.add_action(self._add_btn)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
@@ -203,6 +218,39 @@ class SitePage(QWidget):
         layout.addWidget(self.header)
         layout.addWidget(split, 1)
         layout.addWidget(control_bar)
+        self.refresh()
+
+    def retranslate(self) -> None:
+        self.header.title.setText(i18n.tr("site.title"))
+        self.header.set_subtitle(i18n.tr("site.subtitle"))
+        self.table.setHorizontalHeaderLabels(
+            [
+                i18n.tr("site.col.name"),
+                i18n.tr("site.col.host"),
+                i18n.tr("site.col.port"),
+                i18n.tr("site.col.php"),
+                i18n.tr("site.col.status"),
+                i18n.tr("site.col.fastcgi"),
+            ]
+        )
+        self.search.setPlaceholderText(i18n.tr("site.search_placeholder"))
+        self._add_btn.setText(i18n.tr("home.add_site"))
+        self._edit_btn.setText(i18n.tr("common.edit"))
+        self._del_btn.setText(i18n.tr("site.delete_selected"))
+        self._open_btn.setText(i18n.tr("common.open"))
+        self._open_btn.setToolTip(i18n.tr("site.open_tip"))
+        self._table_hint.setText(i18n.tr("site.table_hint"))
+        for key, lbl in self._detail_field_labels.items():
+            lbl.setText(i18n.tr(f"site.detail.{key}"))
+        self._detail_status_lbl.setText(i18n.tr("site.detail.status"))
+        self._save_conf_btn.setText(i18n.tr("site.save_conf"))
+        self._reload_conf_btn.setText(i18n.tr("site.reload_conf_file"))
+        self._test_btn.setText(i18n.tr("site.test_nginx"))
+        self._reload_btn.setText(i18n.tr("common.reload_conf"))
+        self.cgi_check.setText(i18n.tr("site.cgi_check"))
+        self.nginx_dot.setToolTip(i18n.tr("status.nginx_tip"))
+        for tr_key, btn in self._cgi_btns:
+            btn.setText(i18n.tr(tr_key))
         self.refresh()
 
     # ---------- 列表 ----------
@@ -219,7 +267,7 @@ class SitePage(QWidget):
                 or needle in str(s.get("host", "")).lower()
                 or needle in str(s.get("port", "")).lower()
             ]
-        self.count_badge.setText(f"{len(rows)} 个站点")
+        self.count_badge.setText(i18n.tr("home.sites_count", n=len(rows)))
         running = self.nginx.running()
         self.table.setRowCount(len(rows))
         for i, site in enumerate(rows):
@@ -228,7 +276,7 @@ class SitePage(QWidget):
                 site.get("host", ""),
                 str(site.get("port", "")),
                 site.get("php", ""),
-                "运行中" if running else "已停止",
+                i18n.tr("common.running" if running else "common.stopped"),
                 f"127.0.0.1:{cgi_port_for(site, self.php)}",
             ]
             for col, value in enumerate(values):
@@ -261,11 +309,11 @@ class SitePage(QWidget):
             self.conf.clear()
             self.conf.setEnabled(False)
             self.detail_box.setVisible(False)
-            self.conf_title.setText("Nginx 配置片段：选择站点后编辑 data/sites/<名>/site.conf")
+            self.conf_title.setText(i18n.tr("site.conf_title_empty"))
             return
         self.conf.setEnabled(True)
         self.detail_box.setVisible(True)
-        self.conf_title.setText(f"Nginx 配置片段 — data/sites/{site['name']}/site.conf")
+        self.conf_title.setText(i18n.tr("site.conf_title_fmt", name=site["name"]))
         # 详情键值区（设计稿右栏上半部分）
         running = self.nginx.running()
         cgi_port = cgi_port_for(site, self.php)
@@ -274,7 +322,7 @@ class SitePage(QWidget):
         self.detail_rows["root"].setText(str(site.get("root", "")))
         self.detail_rows["php"].setText(f"{site.get('php', '')} (CLI / FPM)")
         self.detail_rows["cgi"].setText(str(cgi_port))
-        self.detail_badge.setText("运行中" if running else "已停止")
+        self.detail_badge.setText(i18n.tr("common.running" if running else "common.stopped"))
         self.detail_badge.setProperty("kind", "green" if running else "gray")
         from gui.ui import restyle
 
@@ -292,27 +340,28 @@ class SitePage(QWidget):
         names = [s["name"] for s in self.sites.list_sites()]
         if site["name"] in names:
             self.table.selectRow(names.index(site["name"]))
-        self._apply_changes(f"站点 {site['name']} 已添加")
+        self._apply_changes(i18n.tr("site.msg.added", name=site["name"]))
 
     def edit(self) -> None:
         name = self._selected_name()
         if not name:
-            QMessageBox.information(self, "提示", "请先在列表中选择要编辑的站点")
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("site.msg.select_edit"))
             return
         old = self.sites.get(name) or {}
         dlg = SiteDialog(self, self.sites, self.php, edit_name=name)
         if dlg.exec() != SiteDialog.DialogCode.Accepted or not dlg.result_site:
             return
         site = dlg.result_site
-        # 端口/域名/PHP 版本变了时，同步片段里的对应字段（保留其它手写内容）
+        # 端口/域名/根目录/PHP 版本变了时，同步片段里的对应字段（保留其它手写内容）
         if (
             int(old.get("port", 0)) != int(site.get("port", 0))
             or old.get("host") != site.get("host")
+            or old.get("root") != site.get("root")
             or old.get("php") != site.get("php")
         ):
             self._sync_conf_fields(name)
         self.refresh()
-        self._apply_changes("站点信息已更新")
+        self._apply_changes(i18n.tr("site.msg.updated"))
 
     def _apply_changes(self, message: str) -> None:
         """站点增改后立刻生效：Nginx 在跑就重载配置并对齐 php-cgi。
@@ -321,32 +370,61 @@ class SitePage(QWidget):
         请求会落到该端口的第一个 server 块上，看起来就像"PHP 版本不对"。
         """
         if not self.nginx.running():
-            self.window().statusBar().showMessage(f"{message}（Nginx 未运行，启动后生效）", 5000)
+            self.window().statusBar().showMessage(
+                i18n.tr("site.msg.apply_stopped", msg=message), 5000
+            )
             return
         try:
             self.nginx.reload()
             if self.cgi_check.isChecked():
                 self.cgi.sync_all()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "重载失败", exc)
+            _err(self, i18n.tr("site.msg.reload_fail"), exc)
             self._update_cgi_info()
             return
         self._update_cgi_info()
-        self.window().statusBar().showMessage(f"{message}，配置已重载并生效", 5000)
+        self.window().statusBar().showMessage(i18n.tr("site.msg.apply_done", msg=message), 5000)
 
     def _sync_conf_fields(self, name: str) -> None:
         site = self.sites.get(name)
         text = self.sites.read_conf(name)
         if site is None or not text:
             return
-        text = re.sub(r"(\blisten\s+)\d+", rf"\g<1>{site['port']}", text, count=1)
-        text = re.sub(r"(\bserver_name\s+)\S+", rf"\g<1>{site['host']}", text, count=1)
+        text = re.sub(
+            r"(\blisten\s+)\d+",
+            lambda m: f"{m.group(1)}{site['port']}",
+            text,
+            count=1,
+        )
+        text = re.sub(
+            r"(\bserver_name\s+)[^;\s]+",
+            lambda m: f"{m.group(1)}{site['host']}",
+            text,
+            count=1,
+        )
+        if site.get("root"):
+            root_posix = Path(site["root"]).as_posix()
+            text = re.sub(
+                r"^(\s*root\s+)[^;]+(;\s*)$",
+                lambda m: f"{m.group(1)}{root_posix}{m.group(2)}",
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
         # PHP 版本变了，fastcgi 端口也跟着变
         cgi_port = cgi_port_for(site, self.php)
         text = re.sub(
-            r"(\bfastcgi_pass\s+127\.0\.0\.1:)\d+", rf"\g<1>{cgi_port}", text, count=1
+            r"(\bfastcgi_pass\s+127\.0\.0\.1:)\d+",
+            lambda m: f"{m.group(1)}{cgi_port}",
+            text,
+            count=1,
         )
-        text = re.sub(r"(#\s*php version:\s*)\S+", rf"\g<1>{site.get('php', '')}", text, count=1)
+        text = re.sub(
+            r"(#\s*php version:\s*)\S+",
+            lambda m: f"{m.group(1)}{site.get('php', '')}",
+            text,
+            count=1,
+        )
         self.sites.write_conf(name, text)
 
     def remove(self) -> None:
@@ -354,7 +432,11 @@ class SitePage(QWidget):
         if not name:
             return
         if (
-            QMessageBox.question(self, "删除", f"删除站点 {name}？网站目录不会被删除。")
+            QMessageBox.question(
+                self,
+                i18n.tr("common.delete"),
+                i18n.tr("site.msg.delete_confirm", name=name),
+            )
             != QMessageBox.StandardButton.Yes
         ):
             return
@@ -363,14 +445,20 @@ class SitePage(QWidget):
         self.refresh()
         # 站点没了，它占用的 hosts 记录也一并清掉
         self._cleanup_hosts(site)
-        self._apply_changes(f"站点 {name} 已删除")
+        self._apply_changes(i18n.tr("site.msg.deleted", name=name))
 
     def _cleanup_hosts(self, site: dict | None) -> None:
-        """删除本工具写入的 .local 域名记录（只动本工具管理的标记段）。"""
+        """删除本工具写入的 .local 域名记录（只动本工具管理的标记段，且无其他站点共用时才删）。"""
         if not site:
             return
         host = str(site.get("host") or "").strip()
         if not is_local_domain(host):
+            return
+        still_used = any(
+            str(s.get("host") or "").strip().lower() == host.lower()
+            for s in self.sites.list_sites()
+        )
+        if still_used:
             return
         try:
             from core.hosts_manager import HostsManager
@@ -385,7 +473,7 @@ class SitePage(QWidget):
         """用默认浏览器打开选中站点的地址。"""
         site = self._site()
         if site is None:
-            QMessageBox.information(self, "提示", "请先在列表中选择要打开的站点")
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("site.msg.select_open"))
             return
         host = str(site.get("host") or "127.0.0.1").strip()
         port = int(site.get("port") or 80)
@@ -393,18 +481,18 @@ class SitePage(QWidget):
         try:
             webbrowser.open(url)
         except Exception as exc:  # noqa: BLE001
-            _err(self, "打开失败", exc)
+            _err(self, i18n.tr("site.msg.open_fail"), exc)
             return
-        self.window().statusBar().showMessage(f"已在浏览器打开 {url}", 5000)
+        self.window().statusBar().showMessage(i18n.tr("site.msg.opened", url=url), 5000)
 
     def save_conf(self) -> None:
         name = self._selected_name()
         if not name:
-            QMessageBox.information(self, "提示", "请先选择站点")
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("site.msg.select_site"))
             return
         self.sites.write_conf(name, self.conf.toPlainText())
         self.sites.write_nginx_conf()
-        self.window().statusBar().showMessage("站点配置已保存，重载 Nginx 后生效", 5000)
+        self.window().statusBar().showMessage(i18n.tr("site.msg.conf_saved"), 5000)
 
     # ---------- Nginx / php-cgi ----------
 
@@ -416,19 +504,19 @@ class SitePage(QWidget):
                 self.cgi.sync_all()
             self.nginx.start()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "启动失败", exc)
+            _err(self, i18n.tr("site.msg.start_fail"), exc)
             self._update_cgi_info()
             return
         self._update_cgi_info()
         self._sync_toggle_btn()
-        self.window().statusBar().showMessage("Nginx 已启动", 5000)
+        self.window().statusBar().showMessage(i18n.tr("site.msg.nginx_started"), 5000)
 
     def stop(self) -> None:
         try:
             self.nginx.stop()
             self.cgi.stop_all()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "停止失败", exc)
+            _err(self, i18n.tr("site.msg.stop_fail"), exc)
         self._update_cgi_info()
         self._sync_toggle_btn()
 
@@ -436,14 +524,14 @@ class SitePage(QWidget):
         """启动/停止共用一个按钮，按当前状态切换。"""
         if self.nginx.running():
             self.stop()
-            self.window().statusBar().showMessage("Nginx 已停止", 5000)
+            self.window().statusBar().showMessage(i18n.tr("site.msg.nginx_stopped"), 5000)
         else:
             self.start()
 
     def _sync_toggle_btn(self) -> None:
         """按 Nginx 运行状态切换按钮文案与样式。"""
         running = self.nginx.running()
-        self.toggle_btn.setText("停止 Nginx" if running else "启动 Nginx")
+        self.toggle_btn.setText(i18n.tr("site.stop_nginx" if running else "site.start_nginx"))
         self.toggle_btn.setProperty("role", "danger" if running else "primary")
         from gui.ui import restyle
 
@@ -461,31 +549,33 @@ class SitePage(QWidget):
                 # 配置可能变了，php-cgi 也要跟着对齐（换版本时旧进程要停）
                 self.cgi.sync_all()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "重载失败", exc)
+            _err(self, i18n.tr("site.msg.reload_fail"), exc)
             return
         self._update_cgi_info()
-        self.window().statusBar().showMessage("配置已重载", 5000)
+        self.window().statusBar().showMessage(i18n.tr("site.msg.reloaded"), 5000)
 
     def test_config(self) -> None:
         try:
             output = self.nginx.test_config()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "配置有误", exc)
+            _err(self, i18n.tr("site.msg.conf_invalid"), exc)
             return
-        QMessageBox.information(self, "配置正常", output or "nginx -t 通过")
+        QMessageBox.information(
+            self, i18n.tr("site.msg.conf_ok"), output or i18n.tr("site.msg.nginx_t_ok")
+        )
 
     def _update_cgi_info(self) -> None:
         """php-cgi 状态 pills（设计稿底部控制条右侧的绿色胶囊行）。"""
         ports = self.cgi.running_ports()
         if ports:
             pills = "　".join(
-                f"<span style='color:#2ecc71'>●</span> PHP {v} → 端口 {p}"
+                f"<span style='color:#2ecc71'>●</span> {i18n.tr('site.cgi_port_item', v=v, p=p)}"
                 for v, p in sorted(ports)
             )
             text = f"php-cgi：{pills}"
         else:
-            text = "php-cgi：未运行"
-        state = "运行中" if self.nginx.running() else "未运行"
+            text = i18n.tr("site.cgi_not_running")
+        state = i18n.tr("common.running" if self.nginx.running() else "common.not_running")
         self.cgi_info.setText(f"{text}    Nginx：{state}")
 
     # ---------- php-cgi 单独控制 ----------
@@ -495,32 +585,32 @@ class SitePage(QWidget):
         try:
             started = self.cgi.restart_all()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "重启 php-cgi 失败", exc)
+            _err(self, i18n.tr("site.msg.cgi_restart_fail"), exc)
             self._update_cgi_info()
             return
         self._update_cgi_info()
-        detail = "，".join(f"{v} :{p}" for v, p in started) if started else "无站点"
-        self.window().statusBar().showMessage(f"php-cgi 已重启（{detail}）", 5000)
+        detail = "，".join(f"{v} :{p}" for v, p in started) if started else i18n.tr("site.msg.no_sites")
+        self.window().statusBar().showMessage(i18n.tr("site.msg.cgi_restarted", detail=detail), 5000)
 
     def start_cgi(self) -> None:
         try:
             self.cgi.cleanup_stale()
             started = self.cgi.sync_all()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "启动 php-cgi 失败", exc)
+            _err(self, i18n.tr("site.msg.cgi_start_fail"), exc)
             self._update_cgi_info()
             return
         self._update_cgi_info()
-        detail = "，".join(f"{v} :{p}" for v, p in started) if started else "无站点"
-        self.window().statusBar().showMessage(f"php-cgi 已启动（{detail}）", 5000)
+        detail = "，".join(f"{v} :{p}" for v, p in started) if started else i18n.tr("site.msg.no_sites")
+        self.window().statusBar().showMessage(i18n.tr("site.msg.cgi_started", detail=detail), 5000)
 
     def stop_cgi(self) -> None:
         try:
             self.cgi.stop_all()
         except Exception as exc:  # noqa: BLE001
-            _err(self, "停止 php-cgi 失败", exc)
+            _err(self, i18n.tr("site.msg.cgi_stop_fail"), exc)
         self._update_cgi_info()
-        self.window().statusBar().showMessage("php-cgi 已停止", 5000)
+        self.window().statusBar().showMessage(i18n.tr("site.msg.cgi_stopped"), 5000)
 
 
 def _group_label(text: str) -> QLabel:

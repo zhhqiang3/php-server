@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core import events
+from core import events, i18n
 from core.cgi_manager import CgiManager
 from core.ini_editor import EXTENSIONS, IniEditor
 from core.php_manager import PHPManager, _version_key
@@ -64,7 +64,14 @@ class PhpPage(QWidget):
         # --- 已安装版本表（稿面：版本号 / 状态 / 架构·SAPI / 目录及端口 / 操作）---
         self.list = QTableWidget(0, 6)
         self.list.setHorizontalHeaderLabels(
-            ["版本号", "状态", "架构 / SAPI", "安装目录及监听端口", "php.ini", "操作"]
+            [
+                i18n.tr("php.col.version"),
+                i18n.tr("php.col.status"),
+                i18n.tr("php.col.arch"),
+                i18n.tr("php.col.dir_port"),
+                i18n.tr("php.col.ini"),
+                i18n.tr("php.col.actions"),
+            ]
         )
         self.list.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -85,37 +92,36 @@ class PhpPage(QWidget):
         # 双击行 -> 打开该版本的 php.ini（doubleClicked 带 QModelIndex，要忽略）
         self.list.doubleClicked.connect(lambda _index: self.view_ini())
 
-        self.active = QLabel("当前版本：未选择")
+        self.active = QLabel(i18n.tr("php.active_fmt", version=i18n.tr("common.unselected")))
         self.active.setStyleSheet("background: transparent; border: none;")
 
-        use_btn = QPushButton("设为当前")
-        use_btn.setToolTip("将所选版本设为当前使用的 PHP")
-        use_btn.clicked.connect(self.use)
-        ini_btn = primary("编辑配置", "打开该版本的 php.ini 设置")
-        ini_btn.clicked.connect(self.view_ini)
-        self.remove_btn = danger("删除")
-        self.remove_btn.setToolTip("删除所选 PHP 版本")
+        self._use_btn = QPushButton(i18n.tr("php.set_active"))
+        self._use_btn.setToolTip(i18n.tr("php.set_active_tip"))
+        self._use_btn.clicked.connect(self.use)
+        self._ini_btn = primary(i18n.tr("php.edit_ini"), i18n.tr("php.edit_ini_tip"))
+        self._ini_btn.clicked.connect(self.view_ini)
+        self.remove_btn = danger(i18n.tr("common.delete"))
+        self.remove_btn.setToolTip(i18n.tr("php.delete_tip"))
         self.remove_btn.clicked.connect(self.remove)
         # --- 版本操作 + 下载安装合并成一条紧凑控制条，给版本表留出高度 ---
         self.major = QComboBox()
-        install_btn = QPushButton("安装新版")
-        install_btn.setToolTip("安装所选主版本的最新补丁版")
-        install_btn.clicked.connect(self.install_latest)
-        self.prune_btn = QPushButton("清理旧版")
-        self.prune_btn.setToolTip(
-            "每个主版本只保留最新补丁版：旧版配置与依赖先继承到新版，再删除旧版"
-        )
+        self._install_btn = QPushButton(i18n.tr("php.install_latest"))
+        self._install_btn.setToolTip(i18n.tr("php.install_latest_tip"))
+        self._install_btn.clicked.connect(self.install_latest)
+        self.prune_btn = QPushButton(i18n.tr("php.prune"))
+        self.prune_btn.setToolTip(i18n.tr("php.prune_tip"))
         self.prune_btn.clicked.connect(self.prune_old_versions)
         self.download = DownloadBar()
+        self._major_lbl = QLabel(i18n.tr("php.major"))
         controls = QHBoxLayout()
         controls.setContentsMargins(10, 8, 10, 8)
         controls.setSpacing(8)
         controls.addWidget(self.remove_btn)
-        controls.addWidget(use_btn)
-        controls.addWidget(ini_btn)
-        controls.addWidget(QLabel("主版本"))
+        controls.addWidget(self._use_btn)
+        controls.addWidget(self._ini_btn)
+        controls.addWidget(self._major_lbl)
         controls.addWidget(self.major)
-        controls.addWidget(install_btn)
+        controls.addWidget(self._install_btn)
         controls.addWidget(self.prune_btn)
         controls.addStretch(1)
 
@@ -126,7 +132,8 @@ class PhpPage(QWidget):
         info_row = QHBoxLayout()
         info_row.setContentsMargins(10, 8, 10, 4)
         info_row.setSpacing(8)
-        info_row.addWidget(section_title("已安装运行版本"))
+        self._installed_sec_lbl = section_title(i18n.tr("php.installed_section"))
+        info_row.addWidget(self._installed_sec_lbl)
         info_row.addWidget(self.active)
         info_row.addStretch(1)
         version_layout.addLayout(info_row)
@@ -134,27 +141,31 @@ class PhpPage(QWidget):
         version_layout.addWidget(self.list, 1)
         version_layout.addLayout(controls)
         version_layout.addWidget(self.download)
-        version_hint = QLabel(
-            "提示：点击版本号或「启用」即可切换版本；双击行打开 php.ini；"
-            "每版本独占 fastcgi 端口（8.3→9803、8.4→9804）"
-        )
-        version_hint.setWordWrap(True)
-        version_hint.setStyleSheet(
+        self._version_hint = QLabel(i18n.tr("php.version_hint"))
+        self._version_hint.setWordWrap(True)
+        self._version_hint.setStyleSheet(
             "color: #8b8b8b; background: transparent; border: none; padding: 0 10px 8px;"
         )
-        version_layout.addWidget(version_hint)
+        version_layout.addWidget(self._version_hint)
 
         # --- 依赖与扩展（稿面：卡片式扩展列表 + 运行时模块）---
-        self.detail_title = QLabel("选择一个版本查看依赖与扩展")
+        self.detail_title = QLabel(i18n.tr("php.detail_empty"))
         self.detail_title.setStyleSheet("font-weight: 600; background: transparent; border: none;")
 
         self.ext_filter_edit = QLineEdit()
-        self.ext_filter_edit.setPlaceholderText("筛选扩展（如 mysql、gd）…")
+        self.ext_filter_edit.setPlaceholderText(i18n.tr("php.ext_filter"))
         self.ext_filter_edit.setClearButtonEnabled(True)
         self.ext_filter_edit.textChanged.connect(self._on_filter_changed)
 
         self.ext_table = QTableWidget(0, 4)
-        self.ext_table.setHorizontalHeaderLabels(["扩展", "状态", "说明", "开关"])
+        self.ext_table.setHorizontalHeaderLabels(
+            [
+                i18n.tr("php.ext_col.name"),
+                i18n.tr("php.ext_col.status"),
+                i18n.tr("php.ext_col.note"),
+                i18n.tr("php.ext_col.switch"),
+            ]
+        )
         self.ext_table.verticalHeader().setVisible(False)
         self.ext_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.ext_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -172,13 +183,14 @@ class PhpPage(QWidget):
         )
 
         self.modules = QComboBox()
-        self.modules_info = QLabel("运行时模块：选择版本后显示")
+        self.modules_info = QLabel(i18n.tr("php.modules_empty"))
         self.modules_info.setWordWrap(True)
         self.modules_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._mods_lbl = QLabel(i18n.tr("php.modules_label"))
         mods_row = QHBoxLayout()
         mods_row.setContentsMargins(12, 0, 12, 12)
         mods_row.setSpacing(8)
-        mods_row.addWidget(QLabel("运行时模块（php -m）"))
+        mods_row.addWidget(self._mods_lbl)
         mods_row.addWidget(self.modules, 1)
         mods_row.addWidget(self.modules_info, 3)
 
@@ -195,18 +207,18 @@ class PhpPage(QWidget):
         mods_layout.addLayout(mods_row)
         mods_layout.addStretch(1)
 
-        deps_tabs = QTabWidget()
-        deps_tabs.addTab(ext_tab, "php.ini 扩展")
-        deps_tabs.addTab(mods_tab, "运行时已加载模块 (php -m)")
+        self._deps_tabs = QTabWidget()
+        self._deps_tabs.addTab(ext_tab, i18n.tr("php.tab.ext"))
+        self._deps_tabs.addTab(mods_tab, i18n.tr("php.tab.mods"))
 
-        refresh_ext_btn = QPushButton("重载")
-        refresh_ext_btn.setToolTip("丢弃未保存的改动，重新读取 php.ini")
-        refresh_ext_btn.clicked.connect(self.discard_changes)
-        discard_btn = QPushButton("丢弃")
-        discard_btn.setToolTip("放弃未保存的扩展更改")
-        discard_btn.clicked.connect(self.discard_changes)
-        self.save_ext_btn = primary("保存并重启")
-        self.save_ext_btn.setToolTip("写入 php.ini（自动备份）并按站点重启全部 php-cgi")
+        self._refresh_ext_btn = QPushButton(i18n.tr("common.reload"))
+        self._refresh_ext_btn.setToolTip(i18n.tr("php.reload_ext_tip"))
+        self._refresh_ext_btn.clicked.connect(self.discard_changes)
+        self._discard_btn = QPushButton(i18n.tr("php.discard"))
+        self._discard_btn.setToolTip(i18n.tr("php.discard_tip"))
+        self._discard_btn.clicked.connect(self.discard_changes)
+        self.save_ext_btn = primary(i18n.tr("php.save_restart"))
+        self.save_ext_btn.setToolTip(i18n.tr("php.save_restart_tip"))
         self.save_ext_btn.clicked.connect(self.save_extensions)
 
         deps_card = card_panel()
@@ -218,29 +230,29 @@ class PhpPage(QWidget):
         head.addWidget(self.detail_title)
         head.addStretch(1)
         head.addWidget(self.ext_filter_edit, 1)
-        head.addWidget(refresh_ext_btn)
+        head.addWidget(self._refresh_ext_btn)
         deps_layout.addLayout(head)
-        deps_layout.addWidget(deps_tabs, 1)
-        deps_hint = QLabel("开关修改后需保存 php.ini 生效；保存会一次性写入并重启 FastCGI")
-        deps_hint.setStyleSheet("color: #8b8b8b; background: transparent; border: none;")
+        deps_layout.addWidget(self._deps_tabs, 1)
+        self._deps_hint = QLabel(i18n.tr("php.deps_hint"))
+        self._deps_hint.setStyleSheet("color: #8b8b8b; background: transparent; border: none;")
         footer = QHBoxLayout()
         footer.setSpacing(8)
-        footer.addWidget(deps_hint)
+        footer.addWidget(self._deps_hint)
         footer.addStretch(1)
-        footer.addWidget(discard_btn)
+        footer.addWidget(self._discard_btn)
         footer.addWidget(self.save_ext_btn)
         deps_layout.addLayout(footer)
 
         # --- 标题栏 ---
-        self.header = PageHeader("PHP", "多版本安装、切换与扩展管理及底层进程调配")
+        self.header = PageHeader(i18n.tr("php.title"), i18n.tr("php.subtitle"))
         self.header.add_tag("CLI / FastCGI")
-        all_btn = QPushButton("全部版本")
-        all_btn.setToolTip("查看全部可下载的 PHP 版本")
-        all_btn.clicked.connect(self.browse_available)
-        add_btn = primary("安装新版")
-        add_btn.setToolTip("安装所选主版本的最新补丁版")
-        add_btn.clicked.connect(self.install_latest)
-        self.header.add_actions([all_btn, add_btn])
+        self._all_btn = QPushButton(i18n.tr("php.all_versions"))
+        self._all_btn.setToolTip(i18n.tr("php.all_versions_tip"))
+        self._all_btn.clicked.connect(self.browse_available)
+        self._header_add_btn = primary(i18n.tr("php.install_latest"))
+        self._header_add_btn.setToolTip(i18n.tr("php.install_latest_tip"))
+        self._header_add_btn.clicked.connect(self.install_latest)
+        self.header.add_actions([self._all_btn, self._header_add_btn])
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
@@ -249,6 +261,58 @@ class PhpPage(QWidget):
         layout.addWidget(version_card, 2)
         layout.addWidget(deps_card, 3)
 
+        self.refresh()
+
+    def retranslate(self) -> None:
+        self.header.title.setText(i18n.tr("php.title"))
+        self.header.set_subtitle(i18n.tr("php.subtitle"))
+        self._all_btn.setText(i18n.tr("php.all_versions"))
+        self._all_btn.setToolTip(i18n.tr("php.all_versions_tip"))
+        self._header_add_btn.setText(i18n.tr("php.install_latest"))
+        self._header_add_btn.setToolTip(i18n.tr("php.install_latest_tip"))
+        self.list.setHorizontalHeaderLabels(
+            [
+                i18n.tr("php.col.version"),
+                i18n.tr("php.col.status"),
+                i18n.tr("php.col.arch"),
+                i18n.tr("php.col.dir_port"),
+                i18n.tr("php.col.ini"),
+                i18n.tr("php.col.actions"),
+            ]
+        )
+        self._use_btn.setText(i18n.tr("php.set_active"))
+        self._use_btn.setToolTip(i18n.tr("php.set_active_tip"))
+        self._ini_btn.setText(i18n.tr("php.edit_ini"))
+        self._ini_btn.setToolTip(i18n.tr("php.edit_ini_tip"))
+        self.remove_btn.setText(i18n.tr("common.delete"))
+        self.remove_btn.setToolTip(i18n.tr("php.delete_tip"))
+        self._major_lbl.setText(i18n.tr("php.major"))
+        self._install_btn.setText(i18n.tr("php.install_latest"))
+        self._install_btn.setToolTip(i18n.tr("php.install_latest_tip"))
+        self.prune_btn.setText(i18n.tr("php.prune"))
+        self.prune_btn.setToolTip(i18n.tr("php.prune_tip"))
+        self._installed_sec_lbl.setText(i18n.tr("php.installed_section"))
+        self._version_hint.setText(i18n.tr("php.version_hint"))
+        self.ext_filter_edit.setPlaceholderText(i18n.tr("php.ext_filter"))
+        self.ext_table.setHorizontalHeaderLabels(
+            [
+                i18n.tr("php.ext_col.name"),
+                i18n.tr("php.ext_col.status"),
+                i18n.tr("php.ext_col.note"),
+                i18n.tr("php.ext_col.switch"),
+            ]
+        )
+        self._mods_lbl.setText(i18n.tr("php.modules_label"))
+        self._deps_tabs.setTabText(0, i18n.tr("php.tab.ext"))
+        self._deps_tabs.setTabText(1, i18n.tr("php.tab.mods"))
+        self._refresh_ext_btn.setText(i18n.tr("common.reload"))
+        self._refresh_ext_btn.setToolTip(i18n.tr("php.reload_ext_tip"))
+        self._discard_btn.setText(i18n.tr("php.discard"))
+        self._discard_btn.setToolTip(i18n.tr("php.discard_tip"))
+        self.save_ext_btn.setText(i18n.tr("php.save_restart"))
+        self.save_ext_btn.setToolTip(i18n.tr("php.save_restart_tip"))
+        self._deps_hint.setText(i18n.tr("php.deps_hint"))
+        self.download.retranslate()
         self.refresh()
 
     # ---------- 刷新 ----------
@@ -279,11 +343,11 @@ class PhpPage(QWidget):
             font = ver_item.font()
             if is_active:
                 font.setBold(True)
-                ver_item.setToolTip("当前使用的版本")
+                ver_item.setToolTip(i18n.tr("php.row.current_tip"))
             else:
                 # 用主题里的链接色 + 下划线提示「可点击切换」
                 font.setUnderline(True)
-                ver_item.setToolTip(f"点击切换为当前版本 PHP {version}")
+                ver_item.setToolTip(i18n.tr("php.row.switch_tip", version=version))
                 ver_item.setForeground(
                     QBrush(self.list.palette().color(QPalette.ColorRole.Link))
                 )
@@ -295,7 +359,10 @@ class PhpPage(QWidget):
             state_row.setContentsMargins(4, 0, 4, 0)
             state_row.setSpacing(6)
             state_row.addWidget(
-                badge("当前使用" if is_active else "已安装", "blue" if is_active else "gray")
+                badge(
+                    i18n.tr("home.php_current_use" if is_active else "common.installed"),
+                    "blue" if is_active else "gray",
+                )
             )
             if version == latest:
                 state_row.addWidget(badge("LATEST", "blue"))
@@ -315,17 +382,19 @@ class PhpPage(QWidget):
             ops_row = QHBoxLayout(ops)
             ops_row.setContentsMargins(6, 0, 6, 0)
             ops_row.setSpacing(6)
-            cfg_btn = ghost("配置")
-            cfg_btn.setFixedWidth(44)
-            cfg_btn.setToolTip(f"打开 PHP {version} 的 php.ini")
+            cfg_btn = ghost(i18n.tr("php.row.cfg"))
+            cfg_btn.setMinimumWidth(44)
+            cfg_btn.setToolTip(i18n.tr("php.row.cfg_tip", version=version))
             cfg_btn.clicked.connect(
                 lambda _checked=False, v=version: self._open_ini_for(v)
             )
-            use_row_btn = ghost("启用")
-            use_row_btn.setFixedWidth(44)
+            use_row_btn = ghost(i18n.tr("php.row.enable"))
+            use_row_btn.setMinimumWidth(44)
             use_row_btn.setEnabled(not is_active)
             use_row_btn.setToolTip(
-                "当前使用的版本" if is_active else f"切换当前 PHP 为 {version}"
+                i18n.tr("php.row.current_tip")
+                if is_active
+                else i18n.tr("php.row.use_tip", version=version)
             )
             use_row_btn.clicked.connect(lambda _checked=False, v=version: self.switch_to(v))
             ops_row.addWidget(cfg_btn)
@@ -337,7 +406,9 @@ class PhpPage(QWidget):
             self.list.selectRow(installed.index(selected))
         elif installed:
             self.list.selectRow(0)
-        self.active.setText(f"当前版本：{self.mgr.active() or '未选择'}")
+        self.active.setText(
+            i18n.tr("php.active_fmt", version=self.mgr.active() or i18n.tr("common.unselected"))
+        )
 
         current = self.major.currentText()
         self.major.blockSignals(True)
@@ -362,8 +433,8 @@ class PhpPage(QWidget):
         self.modules.clear()
         self.ext_table.setEnabled(version is not None)
         if not version:
-            self.detail_title.setText("选择一个版本查看依赖与扩展")
-            self.modules_info.setText("运行时模块：选择版本后显示")
+            self.detail_title.setText(i18n.tr("php.detail_empty"))
+            self.modules_info.setText(i18n.tr("php.modules_empty"))
             self._ext_states = {}
             self._ext_dirty.clear()
             self._fill_ext_table()
@@ -381,10 +452,10 @@ class PhpPage(QWidget):
             self._modules_cache[version] = modules
         if modules:
             self.modules.addItems(modules)
-            self.modules_info.setText(f"{len(modules)} 个模块已加载（内置 + 已启用的扩展）")
+            self.modules_info.setText(i18n.tr("php.modules_loaded", n=len(modules)))
             self.modules.setCurrentIndex(0)
         else:
-            self.modules_info.setText("无法运行 php -m（文件缺失或执行失败）")
+            self.modules_info.setText(i18n.tr("php.modules_failed"))
 
     def _fill_ext_table(self) -> None:
         """按筛选词重建扩展行；状态列始终是文本，测试与筛选都依赖它。"""
@@ -399,13 +470,17 @@ class PhpPage(QWidget):
         if not rows:
             self.ext_table.setItem(0, 0, QTableWidgetItem("—"))
             self.ext_table.setItem(0, 1, QTableWidgetItem("—"))
-            self.ext_table.setItem(0, 2, QTableWidgetItem("没有匹配的扩展"))
+            self.ext_table.setItem(0, 2, QTableWidgetItem(i18n.tr("php.no_match_ext")))
             return
         for r, ext in enumerate(rows):
             on = bool(self._ext_states.get(ext.name, False))
             self.ext_table.setItem(r, 0, QTableWidgetItem(ext.name))
-            self.ext_table.setItem(r, 1, QTableWidgetItem("已启用" if on else "未启用"))
-            self.ext_table.setItem(r, 2, QTableWidgetItem(ext.note or f"{ext.dll} · PHP 官方扩展"))
+            self.ext_table.setItem(
+                r, 1, QTableWidgetItem(i18n.tr("common.enabled" if on else "common.disabled"))
+            )
+            self.ext_table.setItem(
+                r, 2, QTableWidgetItem(ext.note or i18n.tr("php.official_ext", dll=ext.dll))
+            )
             sw = Switch()
             sw.blockSignals(True)
             sw.setChecked(on)
@@ -425,30 +500,30 @@ class PhpPage(QWidget):
         self._ext_dirty.add(name)
         item = self.ext_table.item(row, 1)
         if item is not None:
-            item.setText("已启用" if checked else "未启用")
+            item.setText(i18n.tr("common.enabled" if checked else "common.disabled"))
 
     # ---------- 扩展编辑闭环 ----------
 
     def discard_changes(self) -> None:
         """稿面「丢弃更改」：重新读取 php.ini，复位所有开关。"""
         self._load_detail()
-        self._status("扩展改动已丢弃")
+        self._status(i18n.tr("php.msg.discarded"))
 
     def save_extensions(self) -> None:
         """稿面「保存修改并重启 FastCGI」：一次写入 php.ini + 重启 php-cgi。"""
         version = self._selected()
         if not version:
-            QMessageBox.information(self, "提示", "请先选择要配置的 PHP 版本")
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("php.msg.select_version"))
             return
         if not self._ext_dirty:
-            self._status("没有改动")
+            self._status(i18n.tr("common.no_changes"))
             return
         states = {name: self._ext_states[name] for name in self._ext_dirty}
         try:
             backup = self.editor.set_extensions(version, states)
         except Exception as exc:  # noqa: BLE001
             events.publish("ERROR", "php", f"保存 PHP {version} 扩展失败：{exc}")
-            _err(self, "保存失败", exc)
+            _err(self, i18n.tr("common.save_failed"), exc)
             return
         names = "、".join(sorted(states))
         events.publish(
@@ -462,7 +537,7 @@ class PhpPage(QWidget):
             events.publish("WARN", "php", f"FastCGI 重启未完成：{exc}")
         self._ext_dirty.clear()
         self._load_detail()
-        msg = f"已保存 {len(states)} 项扩展并重启 {len(restarted)} 个 FastCGI 后端"
+        msg = i18n.tr("php.msg.ext_saved", n=len(states), restarted=len(restarted))
         self._status(msg)
         events.publish("SUCCESS", "php", msg)
 
@@ -494,13 +569,14 @@ class PhpPage(QWidget):
         try:
             self.mgr.use(version)
         except Exception as exc:  # noqa: BLE001
-            _err(self, "切换失败", exc)
+            _err(self, i18n.tr("php.msg.switch_fail"), exc)
             return
         self.refresh()
         self.changed.emit()
-        events.publish("SUCCESS", "php", f"当前 PHP 已切换为 {version}")
+        msg = i18n.tr("php.msg.switched", version=version)
+        events.publish("SUCCESS", "php", msg)
         # 瞬态提示会盖住常驻状态栏，缩短到 2.5 秒让实时状态尽快回到左下角
-        self._status(f"当前 PHP 已切换为 {version}", 2500)
+        self._status(msg, 2500)
 
     def switch_to(self, version: str) -> None:
         """对外统一入口：行内按钮、版本号点击、状态栏下拉都走这里。"""
@@ -528,7 +604,7 @@ class PhpPage(QWidget):
         """打开选中版本的 php.ini 配置页。"""
         version = self._selected()
         if not version:
-            QMessageBox.information(self, "提示", "请先在列表中选择要查看配置的版本")
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("php.msg.select_ini"))
             return
         self.view_ini_requested.emit(version)
 
@@ -537,15 +613,12 @@ class PhpPage(QWidget):
         if not version:
             return
         others = [v for v in self.mgr.installed() if v != version]
-        tip = (
-            f"删除 PHP {version}？\n\n"
-            "会先停止该版本正在运行的 php-cgi 进程，再删除整个版本目录。"
-        )
+        tip = i18n.tr("php.msg.delete_confirm", version=version)
         if version == self.mgr.active():
-            fallback = f"PHP {others[0]}" if others else "未选择"
-            tip += f"\n它是当前版本，删除后会自动切换到 {fallback}。"
+            fallback = f"PHP {others[0]}" if others else i18n.tr("common.unselected")
+            tip += i18n.tr("php.msg.delete_fallback", fallback=fallback)
         if (
-            QMessageBox.question(self, "删除", tip)
+            QMessageBox.question(self, i18n.tr("common.delete"), tip)
             != QMessageBox.StandardButton.Yes
         ):
             return
@@ -555,14 +628,14 @@ class PhpPage(QWidget):
             stopped = self.mgr.remove(version)
         except Exception as exc:  # noqa: BLE001
             events.publish("ERROR", "php", f"删除 PHP {version} 失败：{exc}")
-            _err(self, "删除失败", exc)
+            _err(self, i18n.tr("common.delete_failed"), exc)
             # 目录可能只删了一部分，刷新列表避免继续显示已不存在的版本
             self.refresh()
             return
         self._modules_cache.pop(version, None)
-        msg = f"已删除 PHP {version}"
+        msg = i18n.tr("php.msg.deleted", version=version)
         if stopped:
-            msg += f"（已停止 {len(stopped)} 个 php-cgi 进程）"
+            msg += i18n.tr("php.msg.deleted_stopped", n=len(stopped))
         events.publish("WARN", "php", msg)
         self.refresh()
         self.changed.emit()
@@ -573,22 +646,21 @@ class PhpPage(QWidget):
         plan = [g for g in build_plan(self.mgr) if g["remove"]]
         if not plan:
             QMessageBox.information(
-                self, "清理旧版本", "每个主版本都已是最新版，没有需要清理的旧版本。"
+                self, i18n.tr("php.msg.prune_title"), i18n.tr("php.msg.prune_none")
             )
             return
         lines = [
-            f"  PHP {g['major']}：保留 {g['keep']}，删除 {'、'.join(g['remove'])}"
+            i18n.tr(
+                "php.msg.prune_line",
+                major=g["major"],
+                keep=g["keep"],
+                remove="、".join(g["remove"]),
+            )
             for g in plan
         ]
-        text = (
-            "每个主版本只保留最新补丁版。旧版本的 php.ini 配置、启用的扩展、"
-            "额外 DLL 和站点绑定会先继承到保留版本，再删除旧版本目录"
-            "（会停止该版本的 php-cgi）。\n\n"
-            + "\n".join(lines)
-            + "\n\n确定继续？"
-        )
+        text = i18n.tr("php.msg.prune_confirm", lines="\n".join(lines))
         if (
-            QMessageBox.question(self, "清理旧版本", text)
+            QMessageBox.question(self, i18n.tr("php.msg.prune_title"), text)
             != QMessageBox.StandardButton.Yes
         ):
             return
@@ -610,7 +682,9 @@ class PhpPage(QWidget):
         done = [i for i in reports if i["status"] == "已清理"]
         self.refresh()
         self.changed.emit()
-        self._status(f"已清理 {len(done)} 个旧版本" if done else "没有版本被清理")
+        self._status(
+            i18n.tr("php.msg.prune_done", n=len(done)) if done else i18n.tr("php.msg.prune_zero")
+        )
 
     def install_latest(self) -> None:
         major = self.major.currentText()
@@ -618,32 +692,45 @@ class PhpPage(QWidget):
             return
         self._start(
             DownloadTask(
-                lambda progress, cancel: self.mgr.install_latest(
-                    major, progress=progress, cancel=cancel
-                )
+                lambda progress, cancel: self._install_latest(major, progress, cancel)
             ),
-            f"PHP {major} 最新版",
+            i18n.tr("php.msg.latest_label", major=major),
         )
+
+    def _install_latest(self, major: str, progress, cancel) -> str:
+        version = self.mgr.install_latest(major, progress=progress, cancel=cancel)
+        self.mgr.use(version)
+        return version
 
     def browse_available(self) -> None:
         try:
             available = self.mgr.available(refresh=True)
         except Exception as exc:  # noqa: BLE001
-            _err(self, "获取版本列表失败", exc)
+            _err(self, i18n.tr("php.msg.fetch_fail"), exc)
             return
         if not available:
-            QMessageBox.warning(self, "提示", "没有解析到可下载的 NTS x64 版本")
+            QMessageBox.warning(self, i18n.tr("common.tip"), i18n.tr("php.msg.no_nts"))
             return
         installed = set(self.mgr.installed())
-        items = [f"{v}  {'（已安装）' if v in installed else ''}" for v in _sorted_versions(available)]
+        tag = i18n.tr("php.msg.installed_tag")
+        items = [f"{v}  {tag if v in installed else ''}" for v in _sorted_versions(available)]
         from PyQt6.QtWidgets import QInputDialog
 
-        text, ok = QInputDialog.getItem(self, "可下载版本", "选择要安装的版本：", items, 0, False)
+        text, ok = QInputDialog.getItem(
+            self,
+            i18n.tr("php.msg.available_title"),
+            i18n.tr("php.msg.available_prompt"),
+            items,
+            0,
+            False,
+        )
         if not ok or not text:
             return
         version = text.split()[0]
         if version in installed:
-            QMessageBox.information(self, "提示", f"PHP {version} 已安装")
+            QMessageBox.information(
+                self, i18n.tr("common.tip"), i18n.tr("php.msg.already_installed", version=version)
+            )
             return
         url = available[version]
         self._start(
@@ -658,12 +745,12 @@ class PhpPage(QWidget):
 
     def _start(self, task: DownloadTask, label: str) -> None:
         if self.download.task is not None and self.download.task.isRunning():
-            QMessageBox.information(self, "提示", "已有下载任务在进行")
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("common.download_busy"))
             return
         task.done.connect(lambda version: self._finished(version))
         task.failed.connect(lambda msg: self._failed(msg))
         self.download.start(task)
-        self.download.bar.setFormat(f"{label}：准备下载…")
+        self.download.bar.setFormat(i18n.tr("php.msg.preparing", label=label))
 
     def _finished(self, version: str) -> None:
         self._modules_cache.pop(version, None)
@@ -689,15 +776,15 @@ class PhpPage(QWidget):
             events.publish("WARN", "php", f"旧版本自动清理未完成：{exc}")
         self.refresh()
         self.changed.emit()
-        tip = f"已安装并切换到 PHP {version}"
+        tip = i18n.tr("php.msg.install_done", version=version)
         if cleaned:
-            tip += f"\n已自动清理 {len(cleaned)} 个同主版本旧补丁版（配置与依赖已继承）"
-        QMessageBox.information(self, "安装完成", tip)
+            tip += i18n.tr("php.msg.install_pruned", n=len(cleaned))
+        QMessageBox.information(self, i18n.tr("php.msg.install_done_title"), tip)
 
     def _failed(self, msg: str) -> None:
-        self.download.reset("失败")
+        self.download.reset(i18n.tr("common.failed"))
         events.publish("ERROR", "php", f"下载/安装失败：{msg}")
-        _err(self, "下载/安装失败", Exception(msg))
+        _err(self, i18n.tr("php.msg.install_fail"), Exception(msg))
 
 
 def _sorted_versions(available: dict[str, str]) -> list[str]:

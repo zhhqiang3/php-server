@@ -105,3 +105,53 @@ def test_reset_hides(qapp):
     bar.show()
     bar.reset("失败")
     assert bar.isHidden()
+
+
+def test_failed_task_does_not_show_completed(qapp):
+    def boom(progress, cancel):
+        raise RuntimeError("网络错误")
+
+    task = DownloadTask(boom)
+    bar = DownloadBar()
+    errors = []
+    task.failed.connect(lambda msg: (errors.append(msg), bar.reset("失败")))
+    bar.start(task)
+    task.wait(2000)
+    qapp.processEvents()
+    assert errors == ["网络错误"]
+    assert bar.bar.format() == "失败"
+    assert bar.bar.value() == 0
+
+
+def test_downloader_removes_part_file_on_cancel(tmp_path, monkeypatch):
+    import core.downloader as dl
+
+    class _FakeResp:
+        headers = {"content-length": "100"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            yield b"hello"
+            yield b"world"
+
+    monkeypatch.setattr(dl.requests, "get", lambda *a, **k: _FakeResp())
+    calls = {"n": 0}
+
+    def cancel():
+        calls["n"] += 1
+        return calls["n"] >= 2
+
+    dest = tmp_path / "file.zip"
+    with pytest.raises(InterruptedError):
+        dl.download("https://example/file.zip", dest, cancel=cancel)
+    assert not dest.exists()
+    assert not dest.with_name("file.zip.part").exists()
+
