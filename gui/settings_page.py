@@ -1,7 +1,8 @@
-"""设置页：Bento 卡片布局，整合外观主题、20 种多语言、字体大小、备份迁移与应用控制。"""
+"""设置页：Bento 卡片布局，整合外观主题、20 种多语言、字体大小、备份迁移、MCP 集成与应用控制。"""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from datetime import datetime
@@ -16,6 +17,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -299,6 +301,38 @@ class SettingsPage(QWidget):
         ctrl_layout.addWidget(quit_box)
         ctrl_layout.addStretch(1)
 
+        # --- MCP 集成卡（跨两列）：一键复制给 AI 助手的注册配置 ---
+        mcp_card, mcp_layout, self._mcp_card_title, self._mcp_badge = _card_shell(
+            i18n.tr("settings.mcp.title"), "STDIO", "blue"
+        )
+        self._mcp_desc = QLabel(i18n.tr("settings.mcp.desc"))
+        self._mcp_desc.setProperty("role", "muted")
+        self._mcp_desc.setWordWrap(True)
+        mcp_layout.addWidget(self._mcp_desc)
+
+        self._mcp_config_edit = QLineEdit()
+        self._mcp_config_edit.setReadOnly(True)
+        mcp_font = self._mcp_config_edit.font()
+        mcp_font.setFamily("Consolas")
+        self._mcp_config_edit.setFont(mcp_font)
+        mcp_layout.addWidget(self._mcp_config_edit)
+
+        mcp_btns = QHBoxLayout()
+        mcp_btns.setContentsMargins(0, 0, 0, 0)
+        mcp_btns.setSpacing(8)
+        self._mcp_copy_json_btn = primary(i18n.tr("settings.mcp.copy_json"))
+        self._mcp_copy_json_btn.clicked.connect(self._copy_mcp_json)
+        self._mcp_copy_cli_btn = QPushButton(i18n.tr("settings.mcp.copy_cli"))
+        self._mcp_copy_cli_btn.clicked.connect(self._copy_mcp_cli)
+        self._mcp_cli_hint = QLabel(i18n.tr("settings.mcp.cli_hint"))
+        self._mcp_cli_hint.setProperty("role", "mono-muted")
+        mcp_btns.addWidget(self._mcp_copy_json_btn)
+        mcp_btns.addWidget(self._mcp_copy_cli_btn)
+        mcp_btns.addStretch(1)
+        mcp_btns.addWidget(self._mcp_cli_hint, 0, Qt.AlignmentFlag.AlignVCenter)
+        mcp_layout.addLayout(mcp_btns)
+        self._sync_mcp_commands()
+
         # --- 2 列 Bento 网格 ---
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
@@ -310,6 +344,7 @@ class SettingsPage(QWidget):
         grid.addWidget(lang_card, 0, 1)
         grid.addWidget(backup_card, 1, 0)
         grid.addWidget(app_ctrl_card, 1, 1)
+        grid.addWidget(mcp_card, 2, 0, 1, 2)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 14)
@@ -396,6 +431,11 @@ class SettingsPage(QWidget):
         self._quit_desc.setText(t("settings.quit.desc"))
         self.quit_btn.setText(t("settings.quit.btn"))
 
+        self._mcp_card_title.setText(t("settings.mcp.title"))
+        self._mcp_desc.setText(t("settings.mcp.desc"))
+        self._mcp_copy_json_btn.setText(t("settings.mcp.copy_json"))
+        self._mcp_copy_cli_btn.setText(t("settings.mcp.copy_cli"))
+
     def set_theme(self, name: str) -> None:
         """切换主题：先显示过渡状态，再重建全局样式表。"""
         if self._theme_busy or self._lang_busy:
@@ -474,6 +514,37 @@ class SettingsPage(QWidget):
             self.window().statusBar().showMessage(text, timeout)
         except Exception:  # noqa: BLE001 — 独立使用页面时没有状态栏
             pass
+
+    # ---------- MCP 集成 ----------
+
+    def _mcp_command_args(self) -> tuple[str, list[str]]:
+        """MCP 客户端启动本工具的命令：打包 exe 用 --mcp 开关，源码跑脚本。"""
+        if getattr(sys, "frozen", False):
+            return sys.executable, ["--mcp"]
+        script = (paths.ROOT / "core" / "mcp_server.py").resolve()
+        return sys.executable, [str(script)]
+
+    def _mcp_config_json(self) -> str:
+        command, args = self._mcp_command_args()
+        config = {"mcpServers": {"lanstack": {"command": command, "args": args}}}
+        return json.dumps(config, ensure_ascii=False, indent=2)
+
+    def _mcp_cli_command(self) -> str:
+        command, args = self._mcp_command_args()
+        return "claude mcp add lanstack -- " + command + " " + " ".join(args)
+
+    def _sync_mcp_commands(self) -> None:
+        """把单行 JSON 摘要与 CLI 注册命令刷到只读输入框 / 提示行。"""
+        self._mcp_config_edit.setText(self._mcp_config_json())
+        self._mcp_cli_hint.setText(self._mcp_cli_command())
+
+    def _copy_mcp_json(self) -> None:
+        QApplication.clipboard().setText(self._mcp_config_json())
+        self._status(i18n.tr("settings.mcp.copied"))
+
+    def _copy_mcp_cli(self) -> None:
+        QApplication.clipboard().setText(self._mcp_cli_command())
+        self._status(i18n.tr("settings.mcp.copied"))
 
     def _on_language_combo_changed(self, index: int) -> None:
         code = self.language_combo.itemData(index)

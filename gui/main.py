@@ -280,6 +280,12 @@ class MainWindow(QMainWindow):
 
 
 def main() -> None:
+    if "--mcp" in sys.argv:
+        # MCP Server 模式：打包后的 exe / 源码都可以以此作为 MCP 客户端的启动命令
+        from core.mcp_server import serve
+
+        serve()
+        return
     if sys.platform == "win32" and not getattr(sys, "frozen", False):
         # 源码运行时任务栏默认显示 python.exe 的图标，
         # 设置独立 AppUserModelID 后才会用窗口自己的 icon.ico
