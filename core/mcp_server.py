@@ -116,12 +116,45 @@ TOOLS: list[dict] = [
     _tool("lanstack_remove_host", "从系统 hosts 标记段删除一条域名记录（需管理员权限）。", {"host": _s("要删除的域名")}, ["host"]),
     _tool(
         "lanstack_read_log",
-        "读取运行日志尾部：kind = nginx-error / nginx-access。",
+        "读取运行日志尾部：kind = nginx-error / nginx-access / php-error。",
         {
-            "kind": {"type": "string", "enum": ["nginx-error", "nginx-access"], "description": "日志类型"},
+            "kind": {
+                "type": "string",
+                "enum": ["nginx-error", "nginx-access", "php-error"],
+                "description": "日志类型（php-error 读取当前或指定 PHP 版本的错误日志）",
+            },
             "lines": _i("返回的尾部行数（默认 100）"),
+            "version": _s("PHP 版本号（仅 kind=php-error 时可选，缺省使用当前激活版本）"),
         },
         ["kind"],
+    ),
+    _tool(
+        "lanstack_get_php_ini",
+        "读取某 PHP 版本的 php.ini 配置：默认返回常用设置键值；可传 keys 指定配置项，或 raw=true 读取完整原文。",
+        {
+            "version": _s("PHP 版本号（缺省使用当前激活版本）"),
+            "keys": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "指定要查询的 php.ini 键名列表，如 [\"memory_limit\", \"upload_max_filesize\"]",
+            },
+            "raw": {"type": "boolean", "description": "为 true 时返回 php.ini 完整原文"},
+        },
+        [],
+    ),
+    _tool(
+        "lanstack_set_php_ini",
+        "批量修改某 PHP 版本的 php.ini 键值（一次写入并自动生成 *.bak-时间戳 备份）；restart_cgi=true 时同步重启 php-cgi。",
+        {
+            "version": _s("PHP 版本号"),
+            "values": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "配置项键值映射，如 {\"memory_limit\": \"512M\", \"date.timezone\": \"Asia/Shanghai\"}",
+            },
+            "restart_cgi": {"type": "boolean", "description": "是否重启 php-cgi 使其生效（默认 true）"},
+        },
+        ["version", "values"],
     ),
 ]
 
@@ -178,7 +211,7 @@ class LanStackMcpServer:
             version = str(params.get("protocolVersion") or PROTOCOL_VERSION)
             return {
                 "protocolVersion": version,
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, "resources": {}},
                 "serverInfo": SERVER_INFO,
             }
         if method == "ping":
@@ -194,7 +227,100 @@ class LanStackMcpServer:
             if not isinstance(arguments, dict):
                 raise _JsonRpcError(-32602, "Invalid arguments")
             return self._call_tool(name, arguments)
+        if method == "resources/list":
+            return {"resources": self._list_resources()}
+        if method == "resources/read":
+            uri = str(params.get("uri") or "").strip()
+            if not uri:
+                raise _JsonRpcError(-32602, "Missing resource uri")
+            return {"contents": [self._read_resource(uri)]}
         raise _JsonRpcError(-32601, f"Method not found: {method}")
+
+    # ---------- resources ----------
+
+    def _list_resources(self) -> list[dict]:
+        from core.php_manager import PHPManager
+        from core.site_manager import SiteManager
+
+        resources: list[dict] = [
+            {
+                "uri": "lanstack://status",
+                "name": "LanStack Status",
+                "description": "当前 Nginx、PHP、php-cgi、站点与 Hosts 实时总览（JSON）",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "lanstack://sites",
+                "name": "LanStack Sites",
+                "description": "全部本地虚拟主机站点列表（JSON）",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "lanstack://hosts",
+                "name": "LanStack Hosts",
+                "description": "系统 hosts 中由 LanStack 维护的标记段记录",
+                "mimeType": "text/plain",
+            },
+        ]
+        for site in SiteManager().list_sites():
+            name = str(site.get("name") or "").strip()
+            if name:
+                resources.append(
+                    {
+                        "uri": f"lanstack://site/{name}/conf",
+                        "name": f"site/{name}/site.conf",
+                        "description": f"站点 {name} 的 Nginx 配置片段",
+                        "mimeType": "text/plain",
+                    }
+                )
+        for ver in PHPManager().installed():
+            resources.append(
+                {
+                    "uri": f"lanstack://php/{ver}/ini",
+                    "name": f"php/{ver}/php.ini",
+                    "description": f"PHP {ver} 的 php.ini 配置文件",
+                    "mimeType": "text/plain",
+                }
+            )
+        return resources
+
+    def _read_resource(self, uri: str) -> dict:
+        from core.hosts_manager import HostsManager
+        from core.ini_editor import IniEditor
+        from core.site_manager import SiteManager
+
+        if uri == "lanstack://status":
+            return {
+                "uri": uri,
+                "mimeType": "application/json",
+                "text": self._tool_lanstack_status(),
+            }
+        if uri == "lanstack://sites":
+            return {
+                "uri": uri,
+                "mimeType": "application/json",
+                "text": self._tool_lanstack_list_sites(),
+            }
+        if uri == "lanstack://hosts":
+            rows = HostsManager().entries()
+            text = "\n".join(f"{ip}\t{host}" for ip, host in rows) or "# (empty)"
+            return {"uri": uri, "mimeType": "text/plain", "text": text}
+        if uri.startswith("lanstack://site/") and uri.endswith("/conf"):
+            name = uri[len("lanstack://site/") : -len("/conf")]
+            sites = SiteManager()
+            if not name or sites.get(name) is None:
+                raise _JsonRpcError(-32002, f"Resource not found: {uri}")
+            return {"uri": uri, "mimeType": "text/plain", "text": sites.read_conf(name)}
+        if uri.startswith("lanstack://php/") and uri.endswith("/ini"):
+            ver = uri[len("lanstack://php/") : -len("/ini")]
+            if not ver:
+                raise _JsonRpcError(-32002, f"Resource not found: {uri}")
+            try:
+                text = IniEditor().read(ver)
+            except Exception as exc:  # noqa: BLE001
+                raise _JsonRpcError(-32002, f"Resource not found: {uri} ({exc})") from exc
+            return {"uri": uri, "mimeType": "text/plain", "text": text}
+        raise _JsonRpcError(-32002, f"Resource not found: {uri}")
 
     # ---------- tools/call ----------
 
@@ -284,26 +410,46 @@ class LanStackMcpServer:
         return active
 
     @staticmethod
-    def _cleanup_unused_local_host(host: str) -> bool:
+    def _ensure_local_host(host: str) -> str:
+        """为 .local/.localhost 域名写 hosts；无管理员权限时返回提示文本而不中断建站。"""
+        from core.hosts_manager import HostsManager, is_local_domain
+
+        target = (host or "").strip()
+        if not is_local_domain(target):
+            return ""
+        try:
+            added = HostsManager().ensure("127.0.0.1", target)
+            return f"hosts 已{'写入' if added else '存在'} {target}"
+        except OSError as exc:
+            return (
+                f"警告：无权限写入系统 hosts（{exc}），请以管理员身份运行或手动添加："
+                f"127.0.0.1 {target}"
+            )
+
+    @staticmethod
+    def _cleanup_unused_local_host(host: str) -> str:
+        """若本地域名不再被任何站点使用则从 hosts 清理；无权限时返回警告文本。"""
         from core.hosts_manager import HostsManager, is_local_domain
         from core.site_manager import SiteManager
 
         target = (host or "").strip()
         if not is_local_domain(target):
-            return False
+            return ""
         still_used = any(
             str(s.get("host") or "").strip().lower() == target.lower()
             for s in SiteManager().list_sites()
         )
         if still_used:
-            return False
-        HostsManager().remove(target)
-        return True
+            return ""
+        try:
+            HostsManager().remove(target)
+            return f"hosts 记录 {target} 已清理"
+        except OSError as exc:
+            return f"警告：无权限清理系统 hosts 记录 {target}（{exc}）"
 
     def _tool_lanstack_add_site(
         self, name: str, host: str, port: int, root: str, php_version: str = ""
     ) -> str:
-        from core.hosts_manager import HostsManager, is_local_domain
         from core.nginx_manager import NginxManager
         from core.site_manager import SiteManager
 
@@ -311,9 +457,9 @@ class LanStackMcpServer:
         sites = SiteManager()
         site = sites.add(name, host, int(port), root, version)
         notes = [f"站点 {site['name']} 已创建（http://{site['host']}:{site['port']}）"]
-        if is_local_domain(site["host"]):
-            added = HostsManager().ensure("127.0.0.1", site["host"])
-            notes.append(f"hosts 已{'写入' if added else '存在'} {site['host']}")
+        host_note = self._ensure_local_host(site["host"])
+        if host_note:
+            notes.append(host_note)
         nginx = NginxManager()
         if nginx.running():
             nginx.reload()
@@ -332,7 +478,6 @@ class LanStackMcpServer:
         root: str = "",
         php_version: str = "",
     ) -> str:
-        from core.hosts_manager import HostsManager, is_local_domain
         from core.nginx_manager import NginxManager
         from core.site_manager import SiteManager
 
@@ -354,11 +499,12 @@ class LanStackMcpServer:
 
         new_host = str(site.get("host") or "").strip()
         if new_host.lower() != old_host.lower():
-            if is_local_domain(new_host):
-                added = HostsManager().ensure("127.0.0.1", new_host)
-                notes.append(f"hosts 已{'写入' if added else '存在'} {new_host}")
-            if self._cleanup_unused_local_host(old_host):
-                notes.append(f"旧 hosts 记录 {old_host} 已清理")
+            add_note = self._ensure_local_host(new_host)
+            if add_note:
+                notes.append(add_note)
+            rm_note = self._cleanup_unused_local_host(old_host)
+            if rm_note:
+                notes.append(rm_note)
 
         nginx = NginxManager()
         if nginx.running():
@@ -377,8 +523,9 @@ class LanStackMcpServer:
         SiteManager().remove(name)
         notes = [f"站点 {name} 已删除（网站目录未动）"]
         host = str(site.get("host") or "").strip()
-        if self._cleanup_unused_local_host(host):
-            notes.append(f"hosts 记录 {host} 已清理")
+        rm_note = self._cleanup_unused_local_host(host)
+        if rm_note:
+            notes.append(rm_note)
         if NginxManager().running():
             NginxManager().reload()
             notes.append("Nginx 已重载")
@@ -515,22 +662,108 @@ class LanStackMcpServer:
         HostsManager().remove(host)
         return f"hosts 已删除：{host}"
 
-    @staticmethod
-    def _tool_lanstack_read_log(kind: str, lines: int = 100) -> str:
-        from core.log_manager import nginx_logs
+    def _tool_lanstack_read_log(self, kind: str, lines: int = 100, version: str = "") -> str:
+        from core.log_manager import nginx_logs, php_logs
+
+        tail_n = max(1, int(lines))
+        if kind == "php-error":
+            target_ver = self._resolve_php_version(version)
+            logs = php_logs(target_ver)
+            if not logs:
+                return f"（PHP {target_ver} 未配置或未找到错误日志）"
+            text = logs[0].read()
+            return "\n".join(text.splitlines()[-tail_n:]) or "（日志为空）"
 
         label = {"nginx-error": "Nginx 错误日志", "nginx-access": "Nginx 访问日志"}.get(kind)
         if label is None:
-            raise ValueError(f"不支持的日志类型：{kind}（可用 nginx-error / nginx-access）")
+            raise ValueError(
+                f"不支持的日志类型：{kind}（可用 nginx-error / nginx-access / php-error）"
+            )
         log = next((lf for lf in nginx_logs() if lf.label == label), None)
         if log is None:
             return f"（未找到 {label}）"
         text = log.read()
-        return "\n".join(text.splitlines()[-max(1, int(lines)):]) or "（日志为空）"
+        return "\n".join(text.splitlines()[-tail_n:]) or "（日志为空）"
+
+    def _tool_lanstack_get_php_ini(
+        self,
+        version: str = "",
+        keys: list[str] | None = None,
+        raw: bool = False,
+    ) -> str:
+        from core.ini_editor import COMMON_SETTINGS, IniEditor
+
+        target_ver = self._resolve_php_version(version)
+        editor = IniEditor()
+        text = editor.read(target_ver)
+        if raw:
+            return text
+        wanted = [str(k).strip() for k in keys if str(k).strip()] if keys else [
+            s.key for s in COMMON_SETTINGS
+        ]
+        result = {k: IniEditor.parse_value(text, k) for k in wanted}
+        return json.dumps(
+            {"version": target_ver, "path": str(editor.path_for(target_ver)), "values": result},
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    def _tool_lanstack_set_php_ini(
+        self,
+        version: str,
+        values: dict,
+        restart_cgi: bool = True,
+    ) -> str:
+        from core.ini_editor import IniEditor
+
+        target_ver = self._resolve_php_version(version)
+        cleaned = {str(k).strip(): str(v) for k, v in (values or {}).items() if str(k).strip()}
+        if not cleaned:
+            raise ValueError("values 不能为空")
+        editor = IniEditor()
+        backup = editor.set_values(target_ver, cleaned)
+        notes = [
+            f"PHP {target_ver} php.ini 已更新 {len(cleaned)} 项"
+            f"（备份：{backup.name if backup else '—'}）"
+        ]
+        if restart_cgi:
+            restarted = self._cgi_manager().restart_all()
+            notes.append(f"已重启 {len(restarted)} 个 php-cgi")
+        return "\n".join(notes)
+
+
+def _restore_windows_stdio() -> None:
+    """Windows PyInstaller console=False 打包 exe 在被父进程管道拉起时，
+    sys.stdin / sys.stdout 可能为 None；尝试把底层标准句柄重新绑定回 Python 流。
+    """
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    if sys.stdin is not None and sys.stdout is not None:
+        return
+    try:
+        import ctypes
+        import msvcrt
+        import os
+
+        kernel32 = ctypes.windll.kernel32
+        invalid = ctypes.c_void_p(-1).value
+        if sys.stdin is None:
+            h_in = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+            if h_in and h_in != invalid:
+                fd_in = msvcrt.open_osfhandle(h_in, os.O_RDONLY)
+                sys.stdin = os.fdopen(fd_in, "r", encoding="utf-8", errors="replace")
+        if sys.stdout is None:
+            h_out = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            if h_out and h_out != invalid:
+                fd_out = msvcrt.open_osfhandle(h_out, os.O_WRONLY)
+                sys.stdout = os.fdopen(fd_out, "w", encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 — 无可用管道时保持 None，交给上层安全退出
+        pass
 
 
 def serve() -> None:
     """stdio 主循环：按 MCP 规范逐行读 JSON-RPC，逐行写响应。"""
+    _restore_windows_stdio()
     if sys.stdin is None or sys.stdout is None:
         return
     for stream in (sys.stdin, sys.stdout, sys.stderr):

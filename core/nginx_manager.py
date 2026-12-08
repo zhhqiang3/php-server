@@ -153,6 +153,10 @@ class NginxManager:
             return
         self.sites.write_nginx_conf()
         # nginx 在 Windows 上主进程常驻前台，绝不能 subprocess.run 等它退出（会卡死 UI）。
+        # 加上 CREATE_NEW_PROCESS_GROUP，防止 MCP 宿主客户端退出时误杀服务进程。
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
         proc = subprocess.Popen(
             [str(exe), "-p", str(self.prefix), "-c", "conf/nginx.conf"],
             cwd=str(self.prefix),
@@ -162,7 +166,7 @@ class NginxManager:
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=flags,
         )
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:

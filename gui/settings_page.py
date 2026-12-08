@@ -23,11 +23,12 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from core import backup_manager, events, i18n, paths, updater
+from core import backup_manager, events, i18n, mcp_http, paths, updater
 from core.version import APP_VERSION
 from gui import appearance
 from gui.ui import (
@@ -398,7 +399,8 @@ class SettingsPage(QWidget):
         self._update_download_bar = DownloadBar()
         update_layout.addWidget(self._update_download_bar)
 
-        # --- MCP 集成卡（跨两列）：一键复制给 AI 助手的注册配置 ---
+        # --- MCP 集成卡（跨两列）：多客户端配置生成 + 内置 Streamable HTTP 开关 ---
+        self._mcp_http_service = mcp_http.McpHttpService()
         mcp_card, mcp_layout, self._mcp_card_title, self._mcp_badge = _card_shell(
             i18n.tr("settings.mcp.title"), "STDIO", "blue"
         )
@@ -406,6 +408,47 @@ class SettingsPage(QWidget):
         self._mcp_desc.setProperty("role", "muted")
         self._mcp_desc.setWordWrap(True)
         mcp_layout.addWidget(self._mcp_desc)
+
+        # 内置 Streamable HTTP 控制行（供 Dify / n8n / 不支持 stdio 的外部软件直连）
+        http_ctrl = QWidget()
+        http_row = QHBoxLayout(http_ctrl)
+        http_row.setContentsMargins(0, 0, 0, 0)
+        http_row.setSpacing(6)
+        self._mcp_http_port_lbl = QLabel(i18n.tr("settings.mcp.http_port"))
+        self._mcp_http_port_lbl.setProperty("role", "muted")
+        self.mcp_http_port = QSpinBox()
+        self.mcp_http_port.setRange(1024, 65535)
+        self.mcp_http_port.setValue(mcp_http.DEFAULT_HTTP_PORT)
+        self.mcp_http_port.valueChanged.connect(self._on_mcp_http_port_changed)
+        self.mcp_http_switch = Switch()
+        self.mcp_http_switch.toggled.connect(self._on_mcp_http_toggled)
+        self._mcp_copy_http_btn = QPushButton(i18n.tr("settings.mcp.copy_http"))
+        self._mcp_copy_http_btn.clicked.connect(self._copy_mcp_http_url)
+        http_row.addWidget(self._mcp_http_port_lbl)
+        http_row.addWidget(self.mcp_http_port)
+        http_row.addWidget(self.mcp_http_switch)
+        http_row.addWidget(self._mcp_copy_http_btn)
+        mcp_http_box, self._mcp_http_title, self._mcp_http_desc = _setting_row(
+            i18n.tr("settings.mcp.http_title"),
+            i18n.tr("settings.mcp.http_desc"),
+            http_ctrl,
+        )
+        mcp_layout.addWidget(mcp_http_box)
+
+        # 目标软件格式选择行
+        client_row = QHBoxLayout()
+        client_row.setContentsMargins(0, 0, 0, 0)
+        client_row.setSpacing(8)
+        self._mcp_client_lbl = QLabel(i18n.tr("settings.mcp.client_label"))
+        self._mcp_client_lbl.setProperty("role", "strong")
+        self.mcp_client_combo = QComboBox()
+        self.mcp_client_combo.setMinimumWidth(280)
+        for fmt_key in ("standard", "vscode", "codex", "http"):
+            self.mcp_client_combo.addItem(i18n.tr(f"settings.mcp.client.{fmt_key}"), fmt_key)
+        self.mcp_client_combo.currentIndexChanged.connect(lambda _i: self._sync_mcp_commands())
+        client_row.addWidget(self._mcp_client_lbl)
+        client_row.addWidget(self.mcp_client_combo, 1)
+        mcp_layout.addLayout(client_row)
 
         self._mcp_config_edit = QLineEdit()
         self._mcp_config_edit.setReadOnly(True)
@@ -431,6 +474,7 @@ class SettingsPage(QWidget):
         self._mcp_cli_hint.setWordWrap(True)
         self._mcp_cli_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         mcp_layout.addWidget(self._mcp_cli_hint)
+        self._sync_mcp_http_state()
         self._sync_mcp_commands()
 
         # --- 2 列 Bento 网格 ---
@@ -563,6 +607,14 @@ class SettingsPage(QWidget):
 
         self._mcp_card_title.setText(t("settings.mcp.title"))
         self._mcp_desc.setText(t("settings.mcp.desc"))
+        self._mcp_http_title.setText(t("settings.mcp.http_title"))
+        self._mcp_http_desc.setText(t("settings.mcp.http_desc"))
+        self._mcp_http_port_lbl.setText(t("settings.mcp.http_port"))
+        self.mcp_http_switch.retranslate()
+        self._mcp_copy_http_btn.setText(t("settings.mcp.copy_http"))
+        self._mcp_client_lbl.setText(t("settings.mcp.client_label"))
+        for idx, fmt_key in enumerate(("standard", "vscode", "codex", "http")):
+            self.mcp_client_combo.setItemText(idx, t(f"settings.mcp.client.{fmt_key}"))
         self._mcp_copy_json_btn.setText(t("settings.mcp.copy_json"))
         self._mcp_copy_cli_btn.setText(t("settings.mcp.copy_cli"))
         self._mcp_cli_hint.setText(f"{t('settings.mcp.cli_hint')} {self._mcp_cli_command()}")
@@ -670,28 +722,147 @@ class SettingsPage(QWidget):
         script = (paths.ROOT / "core" / "mcp_server.py").resolve()
         return sys.executable, [str(script)]
 
+    def _mcp_http_url(self) -> str:
+        if self._mcp_http_service.running:
+            return self._mcp_http_service.url
+        cfg = mcp_http.load_mcp_settings()
+        return f"http://{cfg.host}:{self.mcp_http_port.value()}/mcp"
+
+    def _mcp_client_format(self) -> str:
+        return str(self.mcp_client_combo.currentData() or "standard")
+
     def _mcp_config_json(self, indent: int | None = 2) -> str:
+        """兼容既有调用：返回标准 mcpServers JSON（或按客户端格式生成配置）。"""
         command, args = self._mcp_command_args()
         config = {"mcpServers": {"lanstack": {"command": command, "args": args}}}
         return json.dumps(config, ensure_ascii=False, indent=indent)
 
+    def _mcp_client_snippet(self, *, compact: bool = False) -> str:
+        """按当前所选目标软件格式生成可直接粘贴的配置片段。"""
+        fmt = self._mcp_client_format()
+        indent = None if compact else 2
+        if fmt == "standard":
+            return self._mcp_config_json(indent=indent)
+        if fmt == "vscode":
+            command, args = self._mcp_command_args()
+            payload = {
+                "servers": {
+                    "lanstack": {
+                        "type": "stdio",
+                        "command": command,
+                        "args": args,
+                    }
+                }
+            }
+            return json.dumps(payload, ensure_ascii=False, indent=indent)
+        if fmt == "codex":
+            command, args = self._mcp_command_args()
+            args_toml = ", ".join(json.dumps(a, ensure_ascii=False) for a in args)
+            if compact:
+                return f'[mcp_servers.lanstack] command = {json.dumps(command, ensure_ascii=False)} args = [{args_toml}]'
+            return (
+                "[mcp_servers.lanstack]\n"
+                f"command = {json.dumps(command, ensure_ascii=False)}\n"
+                f"args = [{args_toml}]"
+            )
+        # fmt == "http"
+        url = self._mcp_http_url()
+        cfg = mcp_http.load_mcp_settings()
+        entry: dict = {"type": "http", "url": url}
+        if cfg.token:
+            entry["headers"] = {"Authorization": f"Bearer {cfg.token}"}
+        payload = {"mcpServers": {"lanstack": entry}}
+        return json.dumps(payload, ensure_ascii=False, indent=indent)
+
     def _mcp_cli_command(self) -> str:
+        if self._mcp_client_format() == "http":
+            return f"claude mcp add --transport http lanstack {self._mcp_http_url()}"
         command, args = self._mcp_command_args()
         argv = [command, *args]
         joined = subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
         return f"claude mcp add lanstack -- {joined}"
 
+    def _sync_mcp_http_state(self) -> None:
+        cfg = mcp_http.load_mcp_settings()
+        self.mcp_http_port.blockSignals(True)
+        self.mcp_http_port.setValue(cfg.port)
+        self.mcp_http_port.blockSignals(False)
+        if cfg.enabled and not self._mcp_http_service.running:
+            try:
+                self._mcp_http_service.start(cfg.host, cfg.port, token=cfg.token)
+            except OSError:
+                mcp_http.save_mcp_settings(enabled=False)
+                cfg = mcp_http.load_mcp_settings()
+        self.mcp_http_switch.blockSignals(True)
+        self.mcp_http_switch.setChecked(self._mcp_http_service.running)
+        self.mcp_http_switch.blockSignals(False)
+        self._refresh_mcp_badge()
+
+    def _refresh_mcp_badge(self) -> None:
+        if self._mcp_http_service.running:
+            self._mcp_badge.setText(f"STDIO + HTTP :{self._mcp_http_service.bound_port}")
+            self._mcp_badge.setProperty("kind", "green")
+        else:
+            self._mcp_badge.setText("STDIO")
+            self._mcp_badge.setProperty("kind", "blue")
+        restyle(self._mcp_badge)
+
+    def _on_mcp_http_toggled(self, checked: bool) -> None:
+        cfg = mcp_http.load_mcp_settings()
+        port = self.mcp_http_port.value()
+        if checked:
+            try:
+                url = self._mcp_http_service.start(cfg.host, port, token=cfg.token)
+            except OSError as exc:
+                self.mcp_http_switch.blockSignals(True)
+                self.mcp_http_switch.setChecked(False)
+                self.mcp_http_switch.blockSignals(False)
+                self._status(i18n.tr("settings.mcp.http_failed", err=exc))
+                self._refresh_mcp_badge()
+                return
+            mcp_http.save_mcp_settings(enabled=True, port=port)
+            events.publish("SUCCESS", "mcp", f"HTTP MCP 已启动：{url}")
+            self._status(i18n.tr("settings.mcp.http_started", url=url))
+        else:
+            self._mcp_http_service.stop()
+            mcp_http.save_mcp_settings(enabled=False)
+            events.publish("INFO", "mcp", "HTTP MCP 已停止")
+            self._status(i18n.tr("settings.mcp.http_stopped"))
+        self._refresh_mcp_badge()
+        self._sync_mcp_commands()
+
+    def _on_mcp_http_port_changed(self, port: int) -> None:
+        cfg = mcp_http.load_mcp_settings()
+        mcp_http.save_mcp_settings(port=port)
+        if self._mcp_http_service.running:
+            try:
+                url = self._mcp_http_service.start(cfg.host, port, token=cfg.token)
+                self._status(i18n.tr("settings.mcp.http_started", url=url))
+            except OSError as exc:
+                self._mcp_http_service.stop()
+                self.mcp_http_switch.blockSignals(True)
+                self.mcp_http_switch.setChecked(False)
+                self.mcp_http_switch.blockSignals(False)
+                mcp_http.save_mcp_settings(enabled=False)
+                self._status(i18n.tr("settings.mcp.http_failed", err=exc))
+        self._refresh_mcp_badge()
+        self._sync_mcp_commands()
+
     def _sync_mcp_commands(self) -> None:
-        """把单行 JSON 摘要与 CLI 注册命令刷到只读输入框 / 提示行。"""
-        self._mcp_config_edit.setText(self._mcp_config_json(indent=None))
+        """把当前客户端格式的单行摘要与 CLI 注册命令刷到只读输入框 / 提示行。"""
+        self._mcp_config_edit.setText(self._mcp_client_snippet(compact=True))
         self._mcp_cli_hint.setText(f"{i18n.tr('settings.mcp.cli_hint')} {self._mcp_cli_command()}")
 
     def _copy_mcp_json(self) -> None:
-        QApplication.clipboard().setText(self._mcp_config_json())
+        QApplication.clipboard().setText(self._mcp_client_snippet(compact=False))
         self._status(i18n.tr("settings.mcp.copied"))
 
     def _copy_mcp_cli(self) -> None:
         QApplication.clipboard().setText(self._mcp_cli_command())
+        self._status(i18n.tr("settings.mcp.copied"))
+
+    def _copy_mcp_http_url(self) -> None:
+        QApplication.clipboard().setText(self._mcp_http_url())
         self._status(i18n.tr("settings.mcp.copied"))
 
     def _on_language_combo_changed(self, index: int) -> None:
@@ -992,7 +1163,8 @@ class SettingsPage(QWidget):
             self.quit_requested.emit()
 
     def shutdown_workers(self) -> None:
-        """主窗口关闭时安全停止后台更新检查与下载线程。"""
+        """主窗口关闭时安全停止后台更新检查、下载线程与内置 HTTP MCP 服务。"""
+        self._mcp_http_service.stop()
         if self._check_worker is not None and self._check_worker.isRunning():
             try:
                 self._check_worker.checked.disconnect(self._on_check_finished)

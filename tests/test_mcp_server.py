@@ -416,3 +416,257 @@ def test_settings_page_mcp_card_formatting_and_i18n(qapp, sandbox, monkeypatch):
     assert "命令行注册：" in page._mcp_cli_hint.text()
     page.retranslate("en")
     assert "CLI registration:" in page._mcp_cli_hint.text()
+    page.shutdown_workers()
+
+
+def test_hosts_permission_error_does_not_abort_site_tools(sandbox, fake_php, monkeypatch):
+    """无管理员权限写 hosts 时，建站/改站/删站不应失败，应返回警告提示并继续重载。"""
+    import core.hosts_manager as hm
+    import core.nginx_manager as nm
+
+    reloaded = []
+    monkeypatch.setattr(nm.NginxManager, "running", lambda self: True)
+    monkeypatch.setattr(nm.NginxManager, "reload", lambda self: reloaded.append("reload"))
+
+    def deny(*_a, **_kw):
+        raise PermissionError("Access is denied")
+
+    monkeypatch.setattr(hm.HostsManager, "ensure", deny)
+    monkeypatch.setattr(hm.HostsManager, "remove", deny)
+
+    server = LanStackMcpServer()
+    monkeypatch.setattr(server, "_sync_cgi", lambda: [("8.3.36", 9803)])
+    add_r = server.handle(
+        _req(
+            70,
+            "tools/call",
+            {
+                "name": "lanstack_add_site",
+                "arguments": {
+                    "name": "noperm",
+                    "host": "noperm.local",
+                    "port": 8085,
+                    "root": str(sandbox / "www" / "noperm"),
+                    "php_version": "8.3.36",
+                },
+            },
+        )
+    )
+    assert add_r["result"]["isError"] is False
+    text = add_r["result"]["content"][0]["text"]
+    assert "无权限写入系统 hosts" in text
+    assert "Nginx 配置已重载" in text
+    assert reloaded == ["reload"]
+
+    rm_r = server.handle(_req(71, "tools/call", {"name": "lanstack_remove_site", "arguments": {"name": "noperm"}}))
+    assert rm_r["result"]["isError"] is False
+    assert "无权限清理系统 hosts" in rm_r["result"]["content"][0]["text"]
+
+
+def test_php_ini_tools_php_error_log_and_resources(sandbox, fake_php, monkeypatch):
+    """验证 php.ini 读写工具、php-error 日志读取与 MCP Resources (list/read)。"""
+    import core.nginx_manager as nm
+
+    monkeypatch.setattr(nm.NginxManager, "running", lambda self: False)
+
+    server = LanStackMcpServer()
+    init_res = server.handle(_req(80, "initialize", {"protocolVersion": "2024-11-05"}))["result"]
+    assert "resources" in init_res["capabilities"]
+
+    # 读 php.ini 指定键与原文
+    get_res = server.handle(
+        _req(
+            81,
+            "tools/call",
+            {"name": "lanstack_get_php_ini", "arguments": {"version": "8.3.36", "keys": ["memory_limit"]}},
+        )
+    )
+    assert get_res["result"]["isError"] is False
+    data = json.loads(get_res["result"]["content"][0]["text"])
+    assert data["values"]["memory_limit"] == "128M"
+
+    # 写 php.ini（带错误日志路径）
+    err_log = sandbox / "php_errors.log"
+    err_log.write_text("line1\nPHP Warning: test error\n", encoding="utf-8")
+    set_res = server.handle(
+        _req(
+            82,
+            "tools/call",
+            {
+                "name": "lanstack_set_php_ini",
+                "arguments": {
+                    "version": "8.3.36",
+                    "values": {"memory_limit": "512M", "error_log": str(err_log)},
+                    "restart_cgi": False,
+                },
+            },
+        )
+    )
+    assert set_res["result"]["isError"] is False
+
+    # 读取更新后的值 & php-error 日志
+    get_after = json.loads(
+        server.handle(
+            _req(
+                83,
+                "tools/call",
+                {"name": "lanstack_get_php_ini", "arguments": {"version": "8.3.36", "keys": ["memory_limit"]}},
+            )
+        )["result"]["content"][0]["text"]
+    )
+    assert get_after["values"]["memory_limit"] == "512M"
+
+    log_res = server.handle(
+        _req(
+            84,
+            "tools/call",
+            {"name": "lanstack_read_log", "arguments": {"kind": "php-error", "version": "8.3.36", "lines": 10}},
+        )
+    )
+    assert log_res["result"]["isError"] is False
+    assert "PHP Warning: test error" in log_res["result"]["content"][0]["text"]
+
+    # Resources list + read
+    server.handle(
+        _req(
+            85,
+            "tools/call",
+            {
+                "name": "lanstack_add_site",
+                "arguments": {
+                    "name": "resdemo",
+                    "host": "127.0.0.1",
+                    "port": 8095,
+                    "root": str(sandbox / "www" / "resdemo"),
+                    "php_version": "8.3.36",
+                },
+            },
+        )
+    )
+    resources = server.handle(_req(86, "resources/list"))["result"]["resources"]
+    uris = {r["uri"] for r in resources}
+    assert {
+        "lanstack://status",
+        "lanstack://sites",
+        "lanstack://hosts",
+        "lanstack://site/resdemo/conf",
+        "lanstack://php/8.3.36/ini",
+    } <= uris
+
+    read_conf = server.handle(_req(87, "resources/read", {"uri": "lanstack://site/resdemo/conf"}))["result"]
+    assert "listen 8095" in read_conf["contents"][0]["text"]
+    read_ini = server.handle(_req(88, "resources/read", {"uri": "lanstack://php/8.3.36/ini"}))["result"]
+    assert "memory_limit = 512M" in read_ini["contents"][0]["text"]
+    missing = server.handle(_req(89, "resources/read", {"uri": "lanstack://nope"}))
+    assert missing["error"]["code"] == -32002
+
+
+def test_mcp_http_streamable_server_and_auth(sandbox, fake_php):
+    """零依赖 Streamable HTTP MCP 端到端测试：/health、POST /mcp、通知 202、批量、Bearer Token。"""
+    import urllib.error
+    import urllib.request
+
+    from core.mcp_http import McpHttpService
+
+    svc = McpHttpService()
+    url = svc.start("127.0.0.1", 0, token="secret-tok")
+    base = url.rsplit("/mcp", 1)[0]
+    try:
+        # /health 免鉴权
+        with urllib.request.urlopen(f"{base}/health", timeout=3) as resp:
+            assert resp.status == 200
+            health = json.loads(resp.read().decode("utf-8"))
+            assert health["status"] == "ok" and health["tools"] >= 18
+
+        # /mcp 缺 token 返回 401
+        req_unauth = urllib.request.Request(
+            url,
+            data=json.dumps(_req(1, "tools/list")).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req_unauth, timeout=3)
+        assert exc_info.value.code == 401
+
+        auth_headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer secret-tok",
+        }
+        # initialize + tools/list 批量请求
+        batch_req = urllib.request.Request(
+            url,
+            data=json.dumps(
+                [
+                    _req(1, "initialize", {"protocolVersion": "2024-11-05"}),
+                    _req(2, "tools/list"),
+                ]
+            ).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(batch_req, timeout=3) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Mcp-Session-Id")
+            batch_out = json.loads(resp.read().decode("utf-8"))
+            assert len(batch_out) == 2
+            assert batch_out[0]["result"]["serverInfo"]["name"] == "lanstack"
+            assert len(batch_out[1]["result"]["tools"]) >= 18
+
+        # 纯通知返回 202 Accepted
+        notif_req = urllib.request.Request(
+            url,
+            data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(notif_req, timeout=3) as resp:
+            assert resp.status == 202
+    finally:
+        svc.stop()
+        assert not svc.running
+
+
+def test_settings_page_mcp_client_formats_and_http_toggle(qapp, sandbox):
+    """设置页 MCP 卡片支持切换 VS Code / Codex / HTTP 格式与启停内置 HTTP 服务。"""
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtWidgets import QApplication
+
+    from core import mcp_http
+    from gui.settings_page import SettingsPage
+
+    page = SettingsPage()
+    try:
+        # 切换 VS Code 格式
+        vscode_idx = page.mcp_client_combo.findData("vscode")
+        page.mcp_client_combo.setCurrentIndex(vscode_idx)
+        page._mcp_copy_json_btn.click()
+        vscode_cfg = json.loads(QApplication.clipboard().text())
+        assert vscode_cfg["servers"]["lanstack"]["type"] == "stdio"
+
+        # 切换 Codex TOML 格式
+        codex_idx = page.mcp_client_combo.findData("codex")
+        page.mcp_client_combo.setCurrentIndex(codex_idx)
+        page._mcp_copy_json_btn.click()
+        assert "[mcp_servers.lanstack]" in QApplication.clipboard().text()
+
+        # 开启内置 HTTP MCP（换一个高位临时端口避免与系统冲突）
+        page.mcp_http_port.setValue(19899)
+        page.mcp_http_switch.click()
+        assert page._mcp_http_service.running
+        assert mcp_http.load_mcp_settings().enabled is True
+        assert "HTTP :19899" in page._mcp_badge.text()
+
+        # 切换 HTTP 客户端格式
+        http_idx = page.mcp_client_combo.findData("http")
+        page.mcp_client_combo.setCurrentIndex(http_idx)
+        page._mcp_copy_json_btn.click()
+        http_cfg = json.loads(QApplication.clipboard().text())
+        assert http_cfg["mcpServers"]["lanstack"]["url"] == "http://127.0.0.1:19899/mcp"
+
+        # 关闭内置 HTTP MCP
+        page.mcp_http_switch.click()
+        assert not page._mcp_http_service.running
+        assert mcp_http.load_mcp_settings().enabled is False
+    finally:
+        page.shutdown_workers()

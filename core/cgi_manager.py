@@ -11,6 +11,8 @@ from core.php_manager import PHPManager
 from core.site_manager import SiteManager, cgi_port_for
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+_DETACHED_FLAGS = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
 
 
 class CgiManager:
@@ -56,7 +58,7 @@ class CgiManager:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
+            creationflags=_DETACHED_FLAGS,
         )
         self._procs[port] = (version, proc)
         return port

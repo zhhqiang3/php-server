@@ -37,6 +37,7 @@ def sandbox(tmp_path, monkeypatch):
     import core.cgi_manager as cgi_manager
     import core.version_pruner as version_pruner
     import core.backup_manager as backup_manager
+    import core.mcp_http as mcp_http
     import core.updater as updater
 
     modules = [
@@ -49,6 +50,7 @@ def sandbox(tmp_path, monkeypatch):
         cgi_manager,
         version_pruner,
         backup_manager,
+        mcp_http,
         updater,
     ]
     for mod in modules:

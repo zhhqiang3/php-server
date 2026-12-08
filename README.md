@@ -89,6 +89,13 @@ data/www/            默认网站目录
 
 ## 更新记录
 
+### v0.3.3（2026-12-08）
+
+- 新增**零依赖 MCP Streamable HTTP 模式**（`core/mcp_http.py`）：标准库 `ThreadingHTTPServer`，提供 `POST /mcp`（单条/批量 JSON-RPC 2.0、通知 202、CORS、可选 Bearer Token 鉴权）、`GET /health`、`DELETE /mcp`；支持 `--mcp-http` 命令行启动，也可在设置页一键开关内置 HTTP MCP 服务，供 Dify / n8n / 浏览器插件等非 stdio 软件接入
+- 升级设置页**「MCP 集成」卡片**：支持切换复制 Claude Code / Cursor / Windsurf / Cline（标准 JSON）、VS Code Copilot（`.vscode/mcp.json`）、OpenAI Codex CLI（TOML）与 HTTP 客户端配置，并内置 HTTP 服务端口/开关控制（退出主窗口自动优雅停服）
+- 扩展 **MCP Server 能力**（`core/mcp_server.py`）：新增 `lanstack_get_php_ini` / `lanstack_set_php_ini`（共 18 个工具）、`lanstack_read_log` 新增 `php-error` PHP 错误日志读取、新增 MCP `resources/list` 与 `resources/read`（暴露状态、站点、site.conf、php.ini 与 hosts）
+- 增强 MCP 跨软件稳定性：Windows 打包 exe（`console=False`）自动重绑标准输入输出管道；无管理员权限写 hosts 时返回提示而不阻断建站/重载；Nginx 与 `php-cgi` 加入 `CREATE_NEW_PROCESS_GROUP` 防止 MCP 宿主客户端退出时误杀本地服务
+
 ### v0.3.2（2026-12-08）
 
 - 新增**应用内自动更新**（`core/updater.py` + `gui/update_dialog.py`）：检查 GitHub Releases 最新版（语义化版本比较，含预发布判定），后台下载 `php-server.exe` 并校验 SHA-256

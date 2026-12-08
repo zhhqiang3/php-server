@@ -17,6 +17,14 @@ if __name__ == "__main__" and "--mcp" in sys.argv:
     serve()
     sys.exit(0)
 
+if __name__ == "__main__" and "--mcp-http" in sys.argv:
+    # Streamable HTTP MCP 模式（不加载 PyQt6）
+    from core.mcp_http import parse_http_cli_args, serve_http
+
+    _h, _p, _tok = parse_http_cli_args(sys.argv[1:])
+    serve_http(_h, _p, token=_tok)
+    sys.exit(0)
+
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
@@ -368,6 +376,12 @@ def main() -> None:
         from core.mcp_server import serve
 
         serve()
+        return
+    if "--mcp-http" in sys.argv:
+        from core.mcp_http import parse_http_cli_args, serve_http
+
+        host, port, token = parse_http_cli_args(sys.argv[1:])
+        serve_http(host, port, token=token)
         return
     if sys.platform == "win32" and not getattr(sys, "frozen", False):
         # 源码运行时任务栏默认显示 python.exe 的图标，
