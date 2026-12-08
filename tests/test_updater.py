@@ -63,6 +63,8 @@ def test_check_for_update_picks_exe_and_zip(sandbox, monkeypatch):
     class _Resp:
         def __init__(self, payload: dict):
             self._payload = payload
+            self.status_code = 200
+            self.text = ""
 
         def raise_for_status(self):
             return None
@@ -126,6 +128,50 @@ def test_check_for_update_picks_exe_and_zip(sandbox, monkeypatch):
     assert same.has_update is False
     assert same.release is not None
     assert same.release.asset_name.endswith(".zip")
+
+
+def test_check_for_update_rate_limit_falls_back_to_release_page(sandbox, monkeypatch):
+    """API 限流（403 rate limit）时应退回 releases/latest 网页解析版本号。"""
+    import re as _re
+    from pathlib import Path as _P
+
+    from core import updater
+
+    class _RateLimitedResp:
+        status_code = 403
+        text = '{"message": "API rate limit exceeded for 127.0.0.1."}'
+
+        def raise_for_status(self):
+            raise RuntimeError("403 rate limit")
+
+        def json(self):
+            return {}
+
+    class _PageResp:
+        url = "https://github.com/zhhqiang3/php-server/releases/tag/v9.9.9"
+
+        def raise_for_status(self):
+            return None
+
+    def fake_get(url, **_kw):
+        if "api.github.com" in url:
+            return _RateLimitedResp()
+        assert "releases/latest" in url
+        return _PageResp()
+
+    monkeypatch.setattr(updater.requests, "get", fake_get)
+    res = updater.check_for_update("0.3.4")
+    assert res.has_update is True
+    assert res.release is not None
+    assert res.release.version == "9.9.9"
+    assert res.release.asset_url == ""  # 网页兜底拿不到 asset，只能引导去下载页
+    assert res.release.html_url.endswith("v9.9.9")
+
+    # 网页也失败时抛出原始错误
+    monkeypatch.setattr(updater.requests, "get", lambda url, **kw: (_ for _ in ()).throw(
+        __import__("requests").RequestException("network down")))
+    with pytest.raises(Exception):
+        updater.check_for_update("0.3.4")
 
 
 def test_download_update_verifies_pe_sha256_and_uses_cache(sandbox, monkeypatch):

@@ -188,18 +188,61 @@ def _extract_sha256(asset: dict) -> str:
     return ""
 
 
+def _release_fallback_from_page() -> UpdateCheckResult | None:
+    """API 限流（403 rate limit）时退回 releases/latest 网页解析版本号。
+
+    网页无法给出 asset 信息，用户可拿到「有新版本 + 跳转下载页」，
+    但不能走应用内下载安装流程（asset_url 为空）。
+    """
+    import re as _re
+
+    try:
+        resp = requests.get(
+            f"https://github.com/{GITHUB_REPO}/releases/latest",
+            headers={"User-Agent": f"LanStack/{APP_VERSION}"},
+            timeout=12,
+            allow_redirects=True,
+        )
+        final_url = str(resp.url)
+        m = _re.search(r"/releases/tag/(v?[\d][\w.\-]*)", final_url)
+        if not m:
+            return None
+        version = normalize_version(m.group(1))
+        if not version:
+            return None
+        return UpdateCheckResult(
+            current_version=APP_VERSION,
+            has_update=is_newer_version(version, APP_VERSION),
+            release=ReleaseInfo(
+                version=version,
+                tag_name=f"v{version}",
+                name=f"v{version}",
+                notes="",
+                published_at="",
+                html_url=f"https://github.com/{GITHUB_REPO}/releases/tag/v{version}",
+            ),
+            checked_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+    except Exception:  # noqa: BLE001 — 网页兜底也失败时交回原错误
+        return None
+
+
 def check_for_update(
     current_version: str = APP_VERSION,
     *,
     api_url: str = LATEST_RELEASE_API,
     timeout: int = 12,
 ) -> UpdateCheckResult:
-    """查询 GitHub 最新 Release 并比较版本。"""
+    """查询 GitHub 最新 Release 并比较版本；API 限流时自动退回网页解析。"""
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": f"LanStack/{current_version}",
     }
     resp = requests.get(api_url, headers=headers, timeout=timeout)
+    if resp.status_code in (403, 429) and "rate limit" in (resp.text or "").lower():
+        fallback = _release_fallback_from_page()
+        if fallback is not None:
+            return fallback
     resp.raise_for_status()
     data = resp.json()
     if not isinstance(data, dict):
