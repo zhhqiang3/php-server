@@ -89,6 +89,14 @@ data/www/            默认网站目录
 
 ## 更新记录
 
+### v0.3.1（2026-12-08）
+
+- 新增**内置 MCP Server**（`core/mcp_server.py`，零第三方依赖）：stdio 传输、JSON-RPC 2.0，16 个工具复用 `core/` 管理器，与 GUI 共用同一份配置数据；可用源码或打包 exe 以 `--mcp` 启动
+- 设置页新增「MCP 集成」卡片：一键复制 JSON 配置与 `claude mcp add` 命令（路径按平台正确加引号转义）
+- 站点增删改自动重建 `site.conf` 并维护 `.local` hosts（共享域名不会被误删）；写入配置前 `nginx -t` 校验，失败自动回滚
+- `lanstack_status` / `lanstack_list_php` 可发现由 GUI 等其它进程拉起的 php-cgi 端口；nginx 启停 / 重载同步对齐 php-cgi
+- 加固 JSON-RPC 参数校验、stdio 守卫与错误返回；新增 10 项测试（共 212 个通过）
+
 ### v0.3.0（2026-12-04）
 
 - 新增**多语言界面**：内置最常用的 20 种语言（简繁中文、英日韩、西法德葡俄意荷波兰土耳其阿拉伯越南泰印尼印地乌克兰，`core/i18n.py` + `core/locales/`），设置页下拉切换或常用 5 种快捷切换，全部页面实时刷新无需重启，语言偏好持久化到 `config.yaml` 的 `ui.language`
