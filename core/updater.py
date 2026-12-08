@@ -417,13 +417,23 @@ $sourceDir = {_ps_quote(payload_dir)}
 $targetDir = {_ps_quote(target_dir)}
 $scriptPath = {_ps_quote(script_path)}
 
-for ($i = 0; $i -lt 120; $i++) {{
+# 最长等待 5 分钟（1200 x 250ms）；超时说明主进程仍未退出，
+# 此时放弃本次安装并清理暂存目录，绝不带锁强拷贝（必然失败且无提示）。
+$timedOut = $true
+for ($i = 0; $i -lt 1200; $i++) {{
     if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) {{
+        $timedOut = $false
         break
     }}
     Start-Sleep -Milliseconds 250
 }}
 Start-Sleep -Milliseconds 300
+
+if ($timedOut) {{
+    Remove-Item -LiteralPath $sourceDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+    exit 1
+}}
 
 for ($attempt = 0; $attempt -lt 10; $attempt++) {{
     try {{
@@ -444,10 +454,13 @@ Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
 
 
 def launch_self_update_helper(script_path: Path) -> None:
-    """以无窗口独立后台进程启动 PowerShell 自更新脚本。"""
-    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-        subprocess, "DETACHED_PROCESS", 0
-    )
+    """以无窗口独立后台进程启动 PowerShell 自更新脚本。
+
+    注意：不能叠加 DETACHED_PROCESS —— 实测（Windows 11 / PowerShell 5.1）下
+    控制台程序以分离模式启动时 `-File` 脚本会静默不执行（进程秒退、退出码 0），
+    只用 CREATE_NO_WINDOW 即可无窗口运行且脚本正常生效。
+    """
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.Popen(
         [
             "powershell",

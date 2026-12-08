@@ -464,3 +464,64 @@ def test_main_window_startup_check_respects_preference_and_status_bar(
     assert not win._sb_update.isHidden()
     assert "0.9.9" in win._sb_update.text()
     win.close()
+
+
+def test_launch_self_update_helper_avoids_detached_process(sandbox, monkeypatch):
+    """回归：DETACHED_PROCESS 会让 PowerShell -File 脚本静默不执行（退出码 0），
+    helper 只能叠加 CREATE_NO_WINDOW，不允许再引入 DETACHED_PROCESS。"""
+    import subprocess as _subprocess
+
+    from core import updater
+
+    captured: dict = {}
+
+    class _FakePopen:
+        def __init__(self, args, creationflags=0, **kwargs):
+            captured["args"] = args
+            captured["creationflags"] = creationflags
+            captured["kwargs"] = kwargs
+
+    monkeypatch.setattr(updater.subprocess, "Popen", _FakePopen)
+    script = sandbox / "data" / "updates" / "apply_update_1.ps1"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("exit 0", encoding="utf-8-sig")
+
+    updater.launch_self_update_helper(script)
+
+    flags = captured["creationflags"]
+    assert not flags & getattr(_subprocess, "DETACHED_PROCESS", 0x00000008)
+    assert flags & getattr(_subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    assert captured["args"][:4] == ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
+    assert captured["args"][-2:] == ["-File", str(script)]
+
+
+def test_prepare_self_update_script_gives_up_on_timeout(sandbox, monkeypatch):
+    """主进程超时未退出时，脚本必须放弃安装并清理暂存目录，不得带锁强拷贝。"""
+    from core import updater
+
+    target_dir = sandbox / "app_home"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir = sandbox / "data" / "updates" / "stage_x"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(updater.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater.sys, "executable", str(target_dir / "php-server.exe"), raising=False)
+
+    script = updater.prepare_self_update(
+        stage_dir,
+        target_dir,
+        target_dir / "php-server.exe",
+        relaunch=True,
+        pid=123456,
+    )
+    ps_text = script.read_text(encoding="utf-8-sig")
+
+    # 等待上限放宽到 5 分钟（1200 x 250ms），且超时后有明确的放弃分支
+    assert "-lt 1200" in ps_text
+    guard_idx = ps_text.find("if ($timedOut)")
+    copy_idx = ps_text.find("Copy-Item")
+    assert guard_idx != -1 and copy_idx != -1 and guard_idx < copy_idx
+    assert "exit 1" in ps_text[guard_idx : guard_idx + 400]
+    # 放弃分支里清理暂存目录与脚本自身
+    cleanup = ps_text[guard_idx : copy_idx]
+    assert "$sourceDir" in cleanup and "$scriptPath" in cleanup
