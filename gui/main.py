@@ -339,7 +339,7 @@ class MainWindow(QMainWindow):
             return
         events.publish("ERROR", "updater", f"上次应用内更新未完成（{status}）：{detail or version}")
         if status == "timeout":
-            body = i18n.tr("update.result.timeout_body", version=version)
+            body = i18n.tr("update.result.timeout_body", version=version, detail=detail)
         else:
             body = i18n.tr("update.result.failed_body", version=version, detail=detail)
         QMessageBox.warning(self, i18n.tr("update.result.failed_title"), body)

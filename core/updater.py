@@ -411,7 +411,12 @@ def take_last_update_result() -> dict | None:
 
 
 def _list_processes_by_name(name: str) -> list[dict]:
-    """用 CIM 枚举指定 exe 名的进程，返回 [{pid, path, cmdline}]；查询失败返回空。"""
+    """用 CIM 枚举指定 exe 名的进程，返回 [{pid, path, cmdline}]；查询失败返回空。
+
+    注意先强制 PS 输出编码为 UTF-8：PowerShell 5.1 在中文系统默认输出 GBK，
+    按管道解码会把含中文的 ExecutablePath 解成乱码，导致路径比对永远失败、
+    检测不到任何实例。
+    """
     try:
         out = subprocess.run(
             [
@@ -419,6 +424,7 @@ def _list_processes_by_name(name: str) -> list[dict]:
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
                 "Get-CimInstance Win32_Process -Filter \"Name='" + name + "'\" "
                 "| ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)|$($_.CommandLine)\" }",
             ],
@@ -547,7 +553,13 @@ for ($i = 0; $i -lt 1200; $i++) {{
 Start-Sleep -Milliseconds 300
 
 if ($timedOut) {{
-    Write-Result 'timeout' '主进程或其它实例（如 MCP --mcp-http）5 分钟内未退出，本次更新已取消'
+    # 超时要区分原因：主窗口还活着（比如提示框停留过久没点确定）
+    # 和主窗口已关但其它实例仍占用 exe，给用户的提示不同。
+    if (Get-Process -Id $waitPid -ErrorAction SilentlyContinue) {{
+        Write-Result 'timeout' '主窗口超过 5 分钟未关闭，本次更新已取消'
+    }} else {{
+        Write-Result 'timeout' '其它实例（如 MCP 客户端拉起的 --mcp-http 进程）持续占用程序文件，本次更新已取消'
+    }}
     Remove-Staging
     exit 1
 }}

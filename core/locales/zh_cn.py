@@ -561,7 +561,7 @@ ZH_CN: dict[str, str] = {
     "update.dialog.instances_running": "检测到 {n} 个其它实例正在运行并占用程序文件（PID：{pids}）。\nMCP 客户端拉起的 --mcp-http 进程也算在内，请先关闭它们再重试安装。",
     "update.result.failed_title": "上次更新未完成",
     "update.result.failed_body": "上次应用内更新未成功完成（v{version}）：\n{detail}\n\n可到「设置 → 版本更新」重新检查并安装。",
-    "update.result.timeout_body": "上次应用内更新已取消：有其它实例（如 MCP 客户端拉起的 --mcp-http 进程）一直占用程序文件（v{version}）。\n请关闭相关实例后，到「设置 → 版本更新」重新安装。",
+    "update.result.timeout_body": "上次应用内更新已取消（v{version}）：\n{detail}\n\n请处理后，到「设置 → 版本更新」重新安装。",
     "update.prompt.ready_title": "新版本已下载",
     "update.prompt.ready_body": "LanStack v{version} 已自动下载完成。\n是否立即选择安装目录并更新？",
     "update.prompt.found_title": "发现新版本",

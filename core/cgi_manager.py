@@ -258,13 +258,19 @@ def _wait_processes_gone(pids: list[int], timeout_ms: int = 4000) -> None:
 
 
 def _list_php_cgi() -> list[tuple[int, str]]:
-    """枚举系统里的 php-cgi.exe，返回 (pid, 命令行)。查询失败返回空。"""
+    """枚举系统里的 php-cgi.exe，返回 (pid, 命令行)。查询失败返回空。
+
+    注意先强制 PS 输出编码为 UTF-8：PowerShell 5.1 在中文系统默认输出 GBK，
+    按管道解码会把含中文路径的命令行解成乱码，导致按 versions_dir 匹配失败、
+    发现不了任何 php-cgi 进程。
+    """
     try:
         out = subprocess.run(
             [
                 "powershell",
                 "-NoProfile",
                 "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
                 "Get-CimInstance Win32_Process -Filter \"Name='php-cgi.exe'\" "
                 "| ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }",
             ],

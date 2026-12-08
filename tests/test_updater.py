@@ -536,6 +536,10 @@ def test_prepare_self_update_script_gives_up_on_timeout(sandbox, monkeypatch):
     assert "exit 1" in timeout_block
     assert "Write-Result 'timeout'" in timeout_block
     assert "Remove-Staging" in timeout_block
+    # 超时要区分原因：主窗口未关 vs 其它实例占用，两种提示都要有
+    assert "Get-Process -Id $waitPid" in timeout_block
+    assert "主窗口超过 5 分钟未关闭" in timeout_block
+    assert "其它实例" in timeout_block
     # 拷贝失败也要写结果并清理，而不是裸 throw
     fail_idx = ps_text.find("Write-Result 'copy_failed'")
     assert fail_idx != -1 and fail_idx > copy_idx
@@ -636,6 +640,39 @@ def test_update_dialog_blocks_install_when_other_instances_running(
 
     assert dlg._task is None  # 没有进入安装任务
     assert len(warned) == 1 and "4321" in warned[0]
+
+
+def test_list_processes_by_name_forces_utf8_and_parses_chinese_paths(sandbox, monkeypatch):
+    """回归：PS 5.1 在中文系统默认输出 GBK，中文路径会被解码成乱码导致检测不到实例。
+    命令必须带 [Console]::OutputEncoding=UTF8 前缀，输出按 UTF-8 解码后中文路径可正确比对。"""
+    from core import updater
+
+    exe = sandbox / "中文安装目录" / "php-server.exe"
+    captured: dict = {}
+
+    class _FakeResult:
+        stdout = f"300|{exe}|\"{exe}\" --mcp-http\n301|D:\\other\\php-server.exe|php-server.exe\n"
+        stderr = ""
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return _FakeResult()
+
+    monkeypatch.setattr(updater.subprocess, "run", fake_run)
+
+    infos = updater._list_processes_by_name(exe.name)
+    assert [i["pid"] for i in infos] == [300, 301]
+    # 中文路径原样还原，没有被解成乱码
+    assert "中文安装目录" in infos[0]["path"]
+    # 命令前缀强制 UTF-8 输出，避免依赖系统区域设置
+    cmd = captured["args"][-1]
+    assert "[Console]::OutputEncoding" in cmd and "UTF8" in cmd
+    assert captured["kwargs"]["encoding"] == "utf-8"
+
+    # 端到端：中文路径下的实例能被识别（排除自身/引导进程后只剩 300）
+    others = updater.running_instances_of(exe, exclude_pid={100, 200})
+    assert [i["pid"] for i in others] == [300]
 
 
 def test_main_window_reports_pending_update_result(qapp, sandbox, monkeypatch):
