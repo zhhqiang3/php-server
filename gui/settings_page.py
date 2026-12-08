@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -324,13 +326,16 @@ class SettingsPage(QWidget):
         self._mcp_copy_json_btn.clicked.connect(self._copy_mcp_json)
         self._mcp_copy_cli_btn = QPushButton(i18n.tr("settings.mcp.copy_cli"))
         self._mcp_copy_cli_btn.clicked.connect(self._copy_mcp_cli)
-        self._mcp_cli_hint = QLabel(i18n.tr("settings.mcp.cli_hint"))
-        self._mcp_cli_hint.setProperty("role", "mono-muted")
         mcp_btns.addWidget(self._mcp_copy_json_btn)
         mcp_btns.addWidget(self._mcp_copy_cli_btn)
         mcp_btns.addStretch(1)
-        mcp_btns.addWidget(self._mcp_cli_hint, 0, Qt.AlignmentFlag.AlignVCenter)
         mcp_layout.addLayout(mcp_btns)
+
+        self._mcp_cli_hint = QLabel()
+        self._mcp_cli_hint.setProperty("role", "mono-muted")
+        self._mcp_cli_hint.setWordWrap(True)
+        self._mcp_cli_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        mcp_layout.addWidget(self._mcp_cli_hint)
         self._sync_mcp_commands()
 
         # --- 2 列 Bento 网格 ---
@@ -435,6 +440,7 @@ class SettingsPage(QWidget):
         self._mcp_desc.setText(t("settings.mcp.desc"))
         self._mcp_copy_json_btn.setText(t("settings.mcp.copy_json"))
         self._mcp_copy_cli_btn.setText(t("settings.mcp.copy_cli"))
+        self._mcp_cli_hint.setText(f"{t('settings.mcp.cli_hint')} {self._mcp_cli_command()}")
 
     def set_theme(self, name: str) -> None:
         """切换主题：先显示过渡状态，再重建全局样式表。"""
@@ -524,19 +530,21 @@ class SettingsPage(QWidget):
         script = (paths.ROOT / "core" / "mcp_server.py").resolve()
         return sys.executable, [str(script)]
 
-    def _mcp_config_json(self) -> str:
+    def _mcp_config_json(self, indent: int | None = 2) -> str:
         command, args = self._mcp_command_args()
         config = {"mcpServers": {"lanstack": {"command": command, "args": args}}}
-        return json.dumps(config, ensure_ascii=False, indent=2)
+        return json.dumps(config, ensure_ascii=False, indent=indent)
 
     def _mcp_cli_command(self) -> str:
         command, args = self._mcp_command_args()
-        return "claude mcp add lanstack -- " + command + " " + " ".join(args)
+        argv = [command, *args]
+        joined = subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
+        return f"claude mcp add lanstack -- {joined}"
 
     def _sync_mcp_commands(self) -> None:
         """把单行 JSON 摘要与 CLI 注册命令刷到只读输入框 / 提示行。"""
-        self._mcp_config_edit.setText(self._mcp_config_json())
-        self._mcp_cli_hint.setText(self._mcp_cli_command())
+        self._mcp_config_edit.setText(self._mcp_config_json(indent=None))
+        self._mcp_cli_hint.setText(f"{i18n.tr('settings.mcp.cli_hint')} {self._mcp_cli_command()}")
 
     def _copy_mcp_json(self) -> None:
         QApplication.clipboard().setText(self._mcp_config_json())

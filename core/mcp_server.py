@@ -23,7 +23,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "lanstack", "version": "0.3.0"}
+SERVER_INFO = {"name": "lanstack", "version": "0.3.1"}
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:
@@ -133,6 +133,22 @@ class _JsonRpcError(Exception):
 class LanStackMcpServer:
     """可测试的协议处理核心：handle(消息) -> 响应（通知返回 None）。"""
 
+    def __init__(self) -> None:
+        self._cgi = None
+
+    def _cgi_manager(self):
+        from core.cgi_manager import CgiManager
+
+        if self._cgi is None or type(self._cgi) is not CgiManager:
+            self._cgi = CgiManager()
+        return self._cgi
+
+    def _sync_cgi(self) -> list[tuple[str, int]]:
+        """清理其它会话遗留进程并按当前站点对齐 php-cgi。"""
+        cgi = self._cgi_manager()
+        cgi.cleanup_stale()
+        return cgi.sync_all()
+
     def handle(self, message: dict) -> dict | None:
         if not isinstance(message, dict):
             return self._error(None, -32600, "Invalid Request")
@@ -140,8 +156,12 @@ class LanStackMcpServer:
         msg_id = message.get("id")
         if method.startswith("notifications/") or msg_id is None:
             return None  # 通知不需要响应
+        raw_params = message.get("params")
+        params = {} if raw_params is None else raw_params
         try:
-            result = self._dispatch(method, message.get("params") or {})
+            if not isinstance(params, dict):
+                raise _JsonRpcError(-32602, "Invalid params")
+            result = self._dispatch(method, params)
         except _JsonRpcError as exc:
             return self._error(msg_id, exc.code, str(exc))
         except Exception as exc:  # noqa: BLE001 — 任何内部错误都转成 JSON-RPC 错误
@@ -165,9 +185,12 @@ class LanStackMcpServer:
             return {"tools": TOOLS}
         if method == "tools/call":
             name = str(params.get("name") or "")
-            arguments = params.get("arguments") or {}
+            raw_args = params.get("arguments")
+            arguments = {} if raw_args is None else raw_args
             if not name:
                 raise _JsonRpcError(-32602, "Missing tool name")
+            if not isinstance(arguments, dict):
+                raise _JsonRpcError(-32602, "Invalid arguments")
             return self._call_tool(name, arguments)
         raise _JsonRpcError(-32601, f"Method not found: {method}")
 
@@ -190,20 +213,17 @@ class LanStackMcpServer:
 
     # ---------- 工具实现（按调用局部导入，保证与测试 sandbox / 热重载一致） ----------
 
-    @staticmethod
-    def _tool_lanstack_status() -> str:
-        from core.cgi_manager import CgiManager
+    def _tool_lanstack_status(self) -> str:
         from core.hosts_manager import HostsManager
+        from core.nginx_manager import NginxManager
         from core.php_manager import PHPManager
         from core.site_manager import SiteManager
-
-        from core.nginx_manager import NginxManager
 
         nginx = NginxManager()
         php = PHPManager()
         installed = php.installed()
         active = php.active()
-        cgi_ports = dict(CgiManager().running_ports())
+        cgi_ports = dict(self._cgi_manager().discover_running_ports())
         sites = SiteManager().list_sites()
         hosts = HostsManager().entries()
         if not nginx.installed():
@@ -245,18 +265,47 @@ class LanStackMcpServer:
         return json.dumps(rows, ensure_ascii=False, indent=2)
 
     @staticmethod
-    def _tool_lanstack_add_site(name: str, host: str, port: int, root: str, php_version: str = "") -> str:
-        from core.cgi_manager import CgiManager
-        from core.hosts_manager import HostsManager, is_local_domain
+    def _resolve_php_version(php_version: str) -> str:
         from core.php_manager import PHPManager
-        from core.site_manager import SiteManager
-
-        from core.nginx_manager import NginxManager
 
         php = PHPManager()
-        version = php_version or php.active()
-        if not version:
+        if php_version:
+            exe = php.php_exe(php_version)
+            if exe is None:
+                raise FileNotFoundError(f"未安装 PHP {php_version}")
+            return exe.parent.name
+        active = php.active()
+        if not active:
+            if php.installed():
+                raise ValueError("尚未选择当前 PHP 版本，请传入 php_version 或先切换 PHP")
             raise ValueError("没有已安装的 PHP 版本，无法创建站点")
+        return active
+
+    @staticmethod
+    def _cleanup_unused_local_host(host: str) -> bool:
+        from core.hosts_manager import HostsManager, is_local_domain
+        from core.site_manager import SiteManager
+
+        target = (host or "").strip()
+        if not is_local_domain(target):
+            return False
+        still_used = any(
+            str(s.get("host") or "").strip().lower() == target.lower()
+            for s in SiteManager().list_sites()
+        )
+        if still_used:
+            return False
+        HostsManager().remove(target)
+        return True
+
+    def _tool_lanstack_add_site(
+        self, name: str, host: str, port: int, root: str, php_version: str = ""
+    ) -> str:
+        from core.hosts_manager import HostsManager, is_local_domain
+        from core.nginx_manager import NginxManager
+        from core.site_manager import SiteManager
+
+        version = self._resolve_php_version(php_version)
         sites = SiteManager()
         site = sites.add(name, host, int(port), root, version)
         notes = [f"站点 {site['name']} 已创建（http://{site['host']}:{site['port']}）"]
@@ -267,26 +316,29 @@ class LanStackMcpServer:
         if nginx.running():
             nginx.reload()
             notes.append("Nginx 配置已重载")
-            started = CgiManager().sync_all()
+            started = self._sync_cgi()
             notes.append(f"php-cgi 已对齐 {len(started)} 个")
         else:
             notes.append("Nginx 未运行，启动后生效")
         return "\n".join(notes)
 
-    @staticmethod
     def _tool_lanstack_update_site(
+        self,
         name: str,
         host: str = "",
         port: int | None = None,
         root: str = "",
         php_version: str = "",
     ) -> str:
-        from core.cgi_manager import CgiManager
+        from core.hosts_manager import HostsManager, is_local_domain
+        from core.nginx_manager import NginxManager
         from core.site_manager import SiteManager
 
-        from core.nginx_manager import NginxManager
+        sites = SiteManager()
+        old_site = sites.get(name)
+        old_host = str(old_site.get("host") or "").strip() if old_site else ""
 
-        kwargs = {}
+        kwargs: dict = {}
         if host:
             kwargs["host"] = host
         if port is not None:
@@ -294,22 +346,28 @@ class LanStackMcpServer:
         if root:
             kwargs["root"] = root
         if php_version:
-            kwargs["php_version"] = php_version
-        site = SiteManager().update(name, **kwargs)
-        notes = [f"站点 {name} 已更新"]
+            kwargs["php_version"] = self._resolve_php_version(php_version)
+        site = sites.update(name, **kwargs, regenerate=True)
+        notes = [f"站点 {name} 已更新（site.conf 已重建）"]
+
+        new_host = str(site.get("host") or "").strip()
+        if new_host.lower() != old_host.lower():
+            if is_local_domain(new_host):
+                added = HostsManager().ensure("127.0.0.1", new_host)
+                notes.append(f"hosts 已{'写入' if added else '存在'} {new_host}")
+            if self._cleanup_unused_local_host(old_host):
+                notes.append(f"旧 hosts 记录 {old_host} 已清理")
+
         nginx = NginxManager()
         if nginx.running():
             nginx.reload()
-            CgiManager().sync_all()
+            self._sync_cgi()
             notes.append("Nginx 已重载，php-cgi 已对齐")
         return "\n".join(notes + [f"当前：http://{site['host']}:{site['port']} · PHP {site['php']}"])
 
-    @staticmethod
-    def _tool_lanstack_remove_site(name: str) -> str:
-        from core.hosts_manager import HostsManager, is_local_domain
-        from core.site_manager import SiteManager
-
+    def _tool_lanstack_remove_site(self, name: str) -> str:
         from core.nginx_manager import NginxManager
+        from core.site_manager import SiteManager
 
         site = SiteManager().get(name)
         if site is None:
@@ -317,14 +375,8 @@ class LanStackMcpServer:
         SiteManager().remove(name)
         notes = [f"站点 {name} 已删除（网站目录未动）"]
         host = str(site.get("host") or "").strip()
-        if is_local_domain(host):
-            still_used = any(
-                str(s.get("host") or "").strip().lower() == host.lower()
-                for s in SiteManager().list_sites()
-            )
-            if not still_used:
-                HostsManager().remove(host)
-                notes.append(f"hosts 记录 {host} 已清理")
+        if self._cleanup_unused_local_host(host):
+            notes.append(f"hosts 记录 {host} 已清理")
         if NginxManager().running():
             NginxManager().reload()
             notes.append("Nginx 已重载")
@@ -337,52 +389,63 @@ class LanStackMcpServer:
         text = SiteManager().read_conf(name)
         return text or f"（站点 {name} 没有配置片段）"
 
-    @staticmethod
-    def _tool_lanstack_write_site_conf(name: str, content: str) -> str:
-        from core.cgi_manager import CgiManager
-        from core.site_manager import SiteManager
-
+    def _tool_lanstack_write_site_conf(self, name: str, content: str) -> str:
         from core.nginx_manager import NginxManager
+        from core.site_manager import SiteManager
 
         sites = SiteManager()
         if sites.get(name) is None:
             raise FileNotFoundError(f"站点 {name} 不存在")
+        old_conf = sites.read_conf(name)
         sites.write_conf(name, content)
         sites.write_nginx_conf()
+
+        nginx = NginxManager()
+        if nginx.installed():
+            try:
+                nginx.test_config()
+            except Exception:
+                # 语法校验不通过时回滚，避免坏配置留在磁盘上阻断后续启动/重载
+                sites.write_conf(name, old_conf)
+                sites.write_nginx_conf()
+                raise
+
         notes = [f"配置已写入 data/sites/{name}/site.conf"]
-        if NginxManager().running():
-            NginxManager().reload()
-            CgiManager().sync_all()
+        if nginx.running():
+            nginx.reload()
+            self._sync_cgi()
             notes.append("Nginx 已重载并生效")
         return "\n".join(notes)
 
-    @staticmethod
-    def _tool_lanstack_nginx(action: str) -> str:
+    def _tool_lanstack_nginx(self, action: str) -> str:
         from core.nginx_manager import NginxManager
 
         nginx = NginxManager()
         if action == "start":
+            started = self._sync_cgi()
             nginx.start()
-            return "Nginx 已启动"
+            return f"Nginx 已启动（php-cgi 已对齐 {len(started)} 个）" if started else "Nginx 已启动"
         if action == "stop":
             nginx.stop()
-            return "Nginx 已停止"
+            cgi = self._cgi_manager()
+            cgi.cleanup_stale()
+            cgi.stop_all()
+            return "Nginx 与 php-cgi 已停止"
         if action == "reload":
             nginx.reload()
-            return "Nginx 配置已重载"
+            started = self._sync_cgi()
+            return f"Nginx 配置已重载（php-cgi 已对齐 {len(started)} 个）" if started else "Nginx 配置已重载"
         if action == "test":
             out = nginx.test_config()
             return out or "nginx -t 通过"
         raise ValueError(f"不支持的操作：{action}（可用 start / stop / reload / test）")
 
-    @staticmethod
-    def _tool_lanstack_list_php() -> str:
-        from core.cgi_manager import CgiManager
+    def _tool_lanstack_list_php(self) -> str:
         from core.php_manager import PHPManager
 
         php = PHPManager()
         installed = php.installed()
-        cgi_ports = dict(CgiManager().running_ports())
+        cgi_ports = dict(self._cgi_manager().discover_running_ports())
         rows = [
             {
                 "version": v,
@@ -415,9 +478,7 @@ class LanStackMcpServer:
             indent=2,
         )
 
-    @staticmethod
-    def _tool_lanstack_set_extensions(version: str, extensions: dict, restart_cgi: bool = True) -> str:
-        from core.cgi_manager import CgiManager
+    def _tool_lanstack_set_extensions(self, version: str, extensions: dict, restart_cgi: bool = True) -> str:
         from core.ini_editor import IniEditor
 
         states = {str(k): bool(v) for k, v in (extensions or {}).items()}
@@ -427,7 +488,7 @@ class LanStackMcpServer:
         backup = editor.set_extensions(version, states)
         notes = [f"php.ini 已写入（备份：{backup.name if backup else '—'}）"]
         if restart_cgi:
-            restarted = CgiManager().restart_all()
+            restarted = self._cgi_manager().restart_all()
             notes.append(f"已重启 {len(restarted)} 个 php-cgi")
         return "\n".join(notes)
 
@@ -468,7 +529,11 @@ class LanStackMcpServer:
 
 def serve() -> None:
     """stdio 主循环：按 MCP 规范逐行读 JSON-RPC，逐行写响应。"""
+    if sys.stdin is None or sys.stdout is None:
+        return
     for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is None:
+            continue
         try:
             stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
         except Exception:  # noqa: BLE001 — 测试注入的 StringIO 没有 reconfigure

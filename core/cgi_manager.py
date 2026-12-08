@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -125,6 +126,24 @@ class CgiManager:
     def running_ports(self) -> list[tuple[str, int]]:
         return [(v, p) for p, (v, proc) in self._procs.items() if proc.poll() is None]
 
+    def discover_running_ports(self) -> list[tuple[str, int]]:
+        """合并本实例跟踪的与系统中属于本工具 versions_dir 的 php-cgi 端口。
+
+        GUI 与 MCP 各自是独立进程，各自内存里的 _procs 互不可见；
+        状态查询时需从系统进程表补充发现由另一端拉起的 php-cgi。
+        """
+        ports: dict[int, str] = {
+            port: ver for port, (ver, proc) in self._procs.items() if proc.poll() is None
+        }
+        versions_root = str(self.php.versions_dir.resolve()).replace("/", "\\").lower().rstrip("\\") + "\\"
+        for _pid, cmdline in _list_php_cgi():
+            parsed = _parse_php_cgi_cmdline(cmdline, versions_root)
+            if parsed is None:
+                continue
+            version, port = parsed
+            ports.setdefault(port, version)
+        return sorted((ver, port) for port, ver in ports.items())
+
     def cleanup_stale(self) -> list[int]:
         """杀掉上次会话遗留的 php-cgi（exe 在本工具 versions_dir 下、未被当前跟踪）。
 
@@ -166,6 +185,25 @@ def version_processes(versions_dir: Path, version: str) -> list[tuple[int, str]]
         if marker in cmd or cmd.rstrip('" ').endswith(target):
             result.append((pid, cmdline))
     return result
+
+
+_BIND_PORT_RE = re.compile(r"(?:^|\s)-b\s+\"?[^\s\"]*:(\d+)\"?")
+
+
+def _parse_php_cgi_cmdline(cmdline: str, versions_root: str) -> tuple[str, int] | None:
+    """从 php-cgi 命令行解析 (版本号, 监听端口)；不属于 versions_root 返回 None。"""
+    norm = (cmdline or "").replace("/", "\\")
+    idx = norm.lower().find(versions_root)
+    if idx < 0:
+        return None
+    rest = norm[idx + len(versions_root):]
+    version, sep, _ = rest.partition("\\")
+    if not sep or not version:
+        return None
+    m = _BIND_PORT_RE.search(norm)
+    if not m:
+        return None
+    return version, int(m.group(1))
 
 
 def terminate_version_processes(versions_dir: Path, version: str) -> list[int]:

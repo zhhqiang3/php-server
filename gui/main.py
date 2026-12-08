@@ -10,6 +10,13 @@ if not getattr(sys, "frozen", False):  # 打包后的 exe 不需要 sys.path 处
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
 
+if __name__ == "__main__" and "--mcp" in sys.argv:
+    # 直接运行脚本或打包 exe 时提前走 stdio MCP 分支，避免无谓加载整个 PyQt6
+    from core.mcp_server import serve
+
+    serve()
+    sys.exit(0)
+
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
