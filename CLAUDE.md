@@ -51,9 +51,9 @@ cd "D:/code/hq/php-server" && python -m PyInstaller php-server.spec --noconfirm 
    printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' | "D:/code/hq/php-server/dist/php-server.exe" --mcp
    ```
    预期：回 2 行 JSON，`serverInfo.version` 等于本次版本号，工具数量正确。
-2. 发布 Release 并上传 exe（`--notes` 写用户视角的变更摘要，与 README 更新记录一致）：
+2. 发布 Release 并上传 exe。**标题格式固定为 `vX.Y.Z — <主题短语>`**（em dash 连接，如 `v0.3.2 — 应用内自动更新`）；`--notes` 写用户视角的变更摘要，与 README 更新记录一致；**直接发布，不留草稿**：
    ```bash
-   cd "D:/code/hq/php-server" && gh release create vX.Y.Z dist/php-server.exe --title "LanStack vX.Y.Z" --notes "<变更摘要>"
+   cd "D:/code/hq/php-server" && gh release create vX.Y.Z dist/php-server.exe --title "vX.Y.Z — <主题短语>" --notes "<变更摘要>" --latest
    ```
 
 ### 6. 发布后确认
