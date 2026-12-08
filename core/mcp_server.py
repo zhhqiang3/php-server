@@ -22,8 +22,10 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from core.version import APP_VERSION
+
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "lanstack", "version": "0.3.1"}
+SERVER_INFO = {"name": "lanstack", "version": APP_VERSION}
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str] | None = None) -> dict:

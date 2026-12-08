@@ -10,7 +10,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -22,14 +22,17 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from core import backup_manager, i18n, paths
+from core import backup_manager, events, i18n, paths, updater
+from core.version import APP_VERSION
 from gui import appearance
 from gui.ui import (
     PageHeader,
+    Switch,
     badge,
     card_panel,
     danger,
@@ -39,6 +42,21 @@ from gui.ui import (
     row_card,
     section_title,
 )
+from gui.widgets import DownloadBar, DownloadTask
+
+
+class _CheckUpdateWorker(QThread):
+    """在后台线程检查 GitHub Releases 最新版本，避免阻塞界面。"""
+
+    checked = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def run(self) -> None:
+        try:
+            res = updater.check_for_update()
+            self.checked.emit(res)
+        except Exception as exc:  # noqa: BLE001 — 网络/GitHub API 错误需要传回界面
+            self.failed.emit(str(exc))
 
 
 def _divider() -> QFrame:
@@ -105,6 +123,11 @@ class SettingsPage(QWidget):
     quit_requested = pyqtSignal()
     imported = pyqtSignal()
     language_changed = pyqtSignal(str)
+    # (state, version) -> idle | checking | latest | found | downloading | ready | failed
+    update_state_changed = pyqtSignal(str, str)
+    # 供主窗口在启动自动检查/自动下载完成后弹窗引导用户
+    startup_update_found = pyqtSignal(object)
+    startup_update_downloaded = pyqtSignal(object)
 
     # 过渡状态持续时长（毫秒）：让「应用中…」先画出来，再执行重建样式/全页翻译
     BUSY_DELAY_MS = 30
@@ -113,6 +136,14 @@ class SettingsPage(QWidget):
         super().__init__()
         self._lang_busy = False
         self._theme_busy = False
+        self._update_state = "idle"
+        self._update_error = ""
+        self._checked_at = ""
+        self._latest_release: updater.ReleaseInfo | None = None
+        self._check_worker: _CheckUpdateWorker | None = None
+        self._auto_dl_task: DownloadTask | None = None
+        self._check_from_startup = False
+        self._dl_from_startup = False
         self.header = PageHeader(
             i18n.tr("settings.title"),
             i18n.tr("settings.subtitle"),
@@ -303,6 +334,70 @@ class SettingsPage(QWidget):
         ctrl_layout.addWidget(quit_box)
         ctrl_layout.addStretch(1)
 
+        # --- 版本更新卡（跨两列）：检查更新、自动下载与指定安装目录 ---
+        update_card, update_layout, self._update_card_title, self._update_badge = _card_shell(
+            i18n.tr("settings.update.title"),
+            i18n.tr("settings.update.version_badge", version=APP_VERSION),
+            "gray",
+        )
+
+        update_ctrl = QWidget()
+        update_btn_row = QHBoxLayout(update_ctrl)
+        update_btn_row.setContentsMargins(0, 0, 0, 0)
+        update_btn_row.setSpacing(6)
+        self.check_update_btn = QPushButton(i18n.tr("settings.update.check_btn"))
+        self.check_update_btn.clicked.connect(lambda _checked=False: self.check_updates(background=False))
+        self.install_update_btn = primary(i18n.tr("settings.update.install_btn"))
+        self.install_update_btn.setVisible(False)
+        self.install_update_btn.clicked.connect(self.open_update_dialog)
+        update_btn_row.addWidget(self.check_update_btn)
+        update_btn_row.addWidget(self.install_update_btn)
+
+        update_status_box, self._update_row_title, self._update_status_desc = _setting_row(
+            i18n.tr("settings.update.row_title"),
+            i18n.tr("settings.update.status_idle", version=APP_VERSION),
+            update_ctrl,
+        )
+        update_layout.addWidget(update_status_box)
+
+        self.startup_check_switch = Switch()
+        self.startup_check_switch.toggled.connect(self._on_startup_check_toggled)
+        startup_box, self._startup_check_title, self._startup_check_desc = _setting_row(
+            i18n.tr("settings.update.startup_title"),
+            i18n.tr("settings.update.startup_desc"),
+            self.startup_check_switch,
+        )
+        update_layout.addWidget(startup_box)
+
+        self.auto_download_switch = Switch()
+        self.auto_download_switch.toggled.connect(self._on_auto_download_toggled)
+        auto_dl_box, self._auto_dl_title, self._auto_dl_desc = _setting_row(
+            i18n.tr("settings.update.auto_dl_title"),
+            i18n.tr("settings.update.auto_dl_desc"),
+            self.auto_download_switch,
+        )
+        update_layout.addWidget(auto_dl_box)
+
+        dir_ctrl = QWidget()
+        dir_btn_row = QHBoxLayout(dir_ctrl)
+        dir_btn_row.setContentsMargins(0, 0, 0, 0)
+        dir_btn_row.setSpacing(6)
+        self.update_dir_browse_btn = QPushButton(i18n.tr("settings.update.dir_browse"))
+        self.update_dir_browse_btn.clicked.connect(self._browse_install_dir)
+        self.update_dir_reset_btn = QPushButton(i18n.tr("settings.update.dir_reset"))
+        self.update_dir_reset_btn.clicked.connect(self._reset_install_dir)
+        dir_btn_row.addWidget(self.update_dir_browse_btn)
+        dir_btn_row.addWidget(self.update_dir_reset_btn)
+        update_dir_box, self._update_dir_title, self._update_dir_desc = _setting_row(
+            i18n.tr("settings.update.dir_title"),
+            i18n.tr("settings.update.dir_default", path=paths.ROOT),
+            dir_ctrl,
+        )
+        update_layout.addWidget(update_dir_box)
+
+        self._update_download_bar = DownloadBar()
+        update_layout.addWidget(self._update_download_bar)
+
         # --- MCP 集成卡（跨两列）：一键复制给 AI 助手的注册配置 ---
         mcp_card, mcp_layout, self._mcp_card_title, self._mcp_badge = _card_shell(
             i18n.tr("settings.mcp.title"), "STDIO", "blue"
@@ -349,14 +444,29 @@ class SettingsPage(QWidget):
         grid.addWidget(lang_card, 0, 1)
         grid.addWidget(backup_card, 1, 0)
         grid.addWidget(app_ctrl_card, 1, 1)
-        grid.addWidget(mcp_card, 2, 0, 1, 2)
+        grid.addWidget(update_card, 2, 0, 1, 2)
+        grid.addWidget(mcp_card, 3, 0, 1, 2)
+
+        scroll_body = QWidget()
+        scroll_body.setAutoFillBackground(False)
+        body_layout = QVBoxLayout(scroll_body)
+        body_layout.setContentsMargins(0, 0, 4, 4)
+        body_layout.setSpacing(14)
+        body_layout.addLayout(grid)
+        body_layout.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea#settingsScroll, QScrollArea#settingsScroll > QWidget > QWidget { background: transparent; }")
+        scroll.setWidget(scroll_body)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 14)
         layout.setSpacing(12)
         layout.addWidget(self.header)
-        layout.addLayout(grid)
-        layout.addStretch(1)
+        layout.addWidget(scroll, 1)
 
         self.refresh()
 
@@ -385,6 +495,21 @@ class SettingsPage(QWidget):
         for code, btn in self._quick_lang_buttons.items():
             btn.setProperty("role", "primary" if code == lang_code else "")
             restyle(btn)
+
+        upd = updater.load_update_settings()
+        self.startup_check_switch.blockSignals(True)
+        self.startup_check_switch.setChecked(upd.check_on_startup)
+        self.startup_check_switch.blockSignals(False)
+        self.auto_download_switch.blockSignals(True)
+        self.auto_download_switch.setChecked(upd.auto_download)
+        self.auto_download_switch.blockSignals(False)
+        self.update_dir_reset_btn.setEnabled(bool(upd.install_dir))
+        if (
+            self._latest_release is not None
+            and self._update_state == "found"
+            and updater.cached_download_path(self._latest_release) is not None
+        ):
+            self._update_state = "ready"
 
         self.retranslate(lang_code)
 
@@ -441,6 +566,21 @@ class SettingsPage(QWidget):
         self._mcp_copy_json_btn.setText(t("settings.mcp.copy_json"))
         self._mcp_copy_cli_btn.setText(t("settings.mcp.copy_cli"))
         self._mcp_cli_hint.setText(f"{t('settings.mcp.cli_hint')} {self._mcp_cli_command()}")
+
+        self._update_card_title.setText(t("settings.update.title"))
+        self._update_row_title.setText(t("settings.update.row_title"))
+        self.check_update_btn.setText(t("settings.update.check_btn"))
+        self._startup_check_title.setText(t("settings.update.startup_title"))
+        self._startup_check_desc.setText(t("settings.update.startup_desc"))
+        self.startup_check_switch.retranslate()
+        self._auto_dl_title.setText(t("settings.update.auto_dl_title"))
+        self._auto_dl_desc.setText(t("settings.update.auto_dl_desc"))
+        self.auto_download_switch.retranslate()
+        self._update_dir_title.setText(t("settings.update.dir_title"))
+        self.update_dir_browse_btn.setText(t("settings.update.dir_browse"))
+        self.update_dir_reset_btn.setText(t("settings.update.dir_reset"))
+        self._update_download_bar.retranslate()
+        self._render_update_status(code)
 
     def set_theme(self, name: str) -> None:
         """切换主题：先显示过渡状态，再重建全局样式表。"""
@@ -617,3 +757,249 @@ class SettingsPage(QWidget):
     def _open_root_dir(self) -> None:
         if sys.platform == "win32":
             os.startfile(str(paths.ROOT))  # noqa: S606 — 打开本地已知程序根目录
+
+    # ---------- 版本更新 ----------
+
+    def _render_update_status(self, lang: str | None = None) -> None:
+        code = lang or i18n.current_language()
+        t = lambda key, **kw: i18n.tr(key, code, **kw)  # noqa: E731
+        upd = updater.load_update_settings()
+        if upd.install_dir:
+            self._update_dir_desc.setText(
+                t("settings.update.dir_custom", path=updater.effective_install_dir(upd.install_dir))
+            )
+        else:
+            self._update_dir_desc.setText(t("settings.update.dir_default", path=paths.ROOT))
+        self.update_dir_reset_btn.setEnabled(bool(upd.install_dir))
+
+        rel = self._latest_release
+        ver = rel.version if rel else APP_VERSION
+        state = self._update_state
+
+        if state == "checking":
+            badge_text, badge_kind = t("settings.update.version_badge", version=APP_VERSION), "yellow"
+            status_text = t("settings.update.status_checking")
+            self.install_update_btn.setVisible(False)
+        elif state == "latest":
+            badge_text, badge_kind = t("settings.update.latest_badge"), "green"
+            status_text = t("settings.update.status_latest", version=APP_VERSION, time=self._checked_at)
+            self.install_update_btn.setVisible(False)
+        elif state == "found" and rel is not None:
+            badge_text, badge_kind = t("settings.update.new_badge", version=ver), "blue"
+            status_text = t("settings.update.status_found", version=ver, current=APP_VERSION)
+            self.install_update_btn.setText(t("settings.update.install_btn"))
+            self.install_update_btn.setVisible(True)
+        elif state == "downloading" and rel is not None:
+            badge_text, badge_kind = t("settings.update.new_badge", version=ver), "yellow"
+            status_text = t("settings.update.status_downloading", version=ver)
+            self.install_update_btn.setText(t("settings.update.install_btn"))
+            self.install_update_btn.setVisible(True)
+        elif state == "ready" and rel is not None:
+            badge_text, badge_kind = t("settings.update.ready_badge", version=ver), "green"
+            status_text = t("settings.update.status_ready", version=ver)
+            self.install_update_btn.setText(t("settings.update.install_ready_btn"))
+            self.install_update_btn.setVisible(True)
+        elif state == "failed":
+            badge_text, badge_kind = t("settings.update.version_badge", version=APP_VERSION), "red"
+            status_text = t("settings.update.status_failed", error=self._update_error)
+            self.install_update_btn.setVisible(rel is not None)
+        else:
+            badge_text, badge_kind = t("settings.update.version_badge", version=APP_VERSION), "gray"
+            status_text = t("settings.update.status_idle", version=APP_VERSION)
+            self.install_update_btn.setVisible(False)
+
+        self._update_badge.setText(badge_text)
+        self._update_badge.setProperty("kind", badge_kind)
+        restyle(self._update_badge)
+        self._update_status_desc.setText(status_text)
+
+    def _on_startup_check_toggled(self, checked: bool) -> None:
+        updater.save_update_settings(check_on_startup=checked)
+        self._status(i18n.tr("settings.update.saved"))
+
+    def _on_auto_download_toggled(self, checked: bool) -> None:
+        updater.save_update_settings(auto_download=checked)
+        self._status(i18n.tr("settings.update.saved"))
+
+    def _browse_install_dir(self) -> None:
+        current_dir = str(updater.effective_install_dir())
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            i18n.tr("settings.update.dir_dialog"),
+            current_dir,
+        )
+        if not chosen:
+            return
+        try:
+            is_default = Path(chosen).resolve() == paths.ROOT.resolve()
+        except OSError:
+            is_default = chosen == str(paths.ROOT)
+        updater.save_update_settings(install_dir="" if is_default else chosen)
+        self._render_update_status()
+        self._status(i18n.tr("settings.update.saved"))
+
+    def _reset_install_dir(self) -> None:
+        updater.save_update_settings(install_dir="")
+        self._render_update_status()
+        self._status(i18n.tr("settings.update.saved"))
+
+    def check_updates(self, *, background: bool = False) -> None:
+        if self._check_worker is not None and self._check_worker.isRunning():
+            return
+        self._check_from_startup = background
+        self._update_state = "checking"
+        self._update_error = ""
+        self.check_update_btn.setEnabled(False)
+        self._render_update_status()
+        self.update_state_changed.emit("checking", APP_VERSION)
+
+        worker = _CheckUpdateWorker()
+        self._check_worker = worker
+        worker.checked.connect(self._on_check_finished)
+        worker.failed.connect(self._on_check_failed)
+        worker.finished.connect(lambda w=worker: self._release_check_worker(w))
+        worker.start()
+
+    def _release_check_worker(self, worker: _CheckUpdateWorker) -> None:
+        if self._check_worker is worker:
+            self._check_worker = None
+        worker.deleteLater()
+
+    def _on_check_finished(self, result: updater.UpdateCheckResult) -> None:
+        self._check_worker = None
+        self.check_update_btn.setEnabled(True)
+        settings = updater.load_update_settings()
+
+        if result.has_update and result.release is not None:
+            rel = result.release
+            self._latest_release = rel
+            events.publish("INFO", "updater", f"发现新版本 v{rel.version}")
+            cached = updater.cached_download_path(rel)
+            if cached is not None:
+                self._update_state = "ready"
+                self._render_update_status()
+                self.update_state_changed.emit("ready", rel.version)
+                if self._check_from_startup:
+                    if rel.version != settings.skipped_version:
+                        self.startup_update_downloaded.emit(rel)
+                else:
+                    self.open_update_dialog()
+                return
+
+            if settings.auto_download and rel.asset_url:
+                self.start_auto_download(rel, from_startup=self._check_from_startup)
+                return
+
+            self._update_state = "found"
+            self._render_update_status()
+            self.update_state_changed.emit("found", rel.version)
+            if self._check_from_startup:
+                if rel.version != settings.skipped_version:
+                    self.startup_update_found.emit(rel)
+            else:
+                self.open_update_dialog()
+            return
+
+        self._latest_release = None
+        self._checked_at = result.checked_at
+        self._update_state = "latest"
+        self._render_update_status()
+        self.update_state_changed.emit("latest", APP_VERSION)
+        if not self._check_from_startup:
+            self._status(
+                i18n.tr("settings.update.status_latest", version=APP_VERSION, time=result.checked_at)
+            )
+
+    def _on_check_failed(self, err: str) -> None:
+        self._check_worker = None
+        self.check_update_btn.setEnabled(True)
+        self._update_state = "failed"
+        self._update_error = err
+        self._render_update_status()
+        self.update_state_changed.emit("failed", APP_VERSION)
+        events.publish("WARN", "updater", f"检查更新失败：{err}")
+
+    def start_auto_download(
+        self,
+        release: updater.ReleaseInfo,
+        *,
+        from_startup: bool = False,
+    ) -> None:
+        if self._auto_dl_task is not None and self._auto_dl_task.isRunning():
+            return
+        self._latest_release = release
+        self._dl_from_startup = from_startup
+        self._update_state = "downloading"
+        self._update_error = ""
+        self._render_update_status()
+        self.update_state_changed.emit("downloading", release.version)
+
+        task = DownloadTask(
+            lambda progress=None, cancel=None: str(
+                updater.download_update(release, progress=progress, cancel=cancel)
+            ),
+            parent=self,
+        )
+        self._auto_dl_task = task
+        task.done.connect(self._on_auto_download_done)
+        task.failed.connect(self._on_auto_download_failed)
+        self._update_download_bar.start(task)
+
+    def _on_auto_download_done(self, _path: str) -> None:
+        self._auto_dl_task = None
+        rel = self._latest_release
+        if rel is None:
+            return
+        self._update_state = "ready"
+        self._render_update_status()
+        self.update_state_changed.emit("ready", rel.version)
+        events.publish("SUCCESS", "updater", f"新版本 v{rel.version} 已自动下载完成")
+        if self._dl_from_startup:
+            if rel.version != updater.load_update_settings().skipped_version:
+                self.startup_update_downloaded.emit(rel)
+        else:
+            self.open_update_dialog()
+
+    def _on_auto_download_failed(self, err: str) -> None:
+        task = self._auto_dl_task
+        cancelled = task is not None and task.is_cancelled()
+        self._auto_dl_task = None
+        if cancelled and self._latest_release is not None:
+            self._update_download_bar.reset(i18n.tr("common.cancelled"))
+            self._update_state = "found"
+            self._update_error = ""
+            self._render_update_status()
+            self.update_state_changed.emit("found", self._latest_release.version)
+            return
+        self._update_download_bar.reset(i18n.tr("common.failed"))
+        self._update_state = "failed"
+        self._update_error = err
+        self._render_update_status()
+        self.update_state_changed.emit("failed", APP_VERSION)
+        events.publish("WARN", "updater", f"自动下载更新失败：{err}")
+
+    def open_update_dialog(self, *, launch_detached: bool = True) -> None:
+        rel = self._latest_release
+        if rel is None:
+            self.check_updates(background=False)
+            return
+        from gui.update_dialog import UpdateDialog
+
+        dlg = UpdateDialog(rel, self, launch_detached=launch_detached)
+        dlg.exec()
+        self.refresh()
+        if dlg.needs_app_quit:
+            self.quit_requested.emit()
+
+    def shutdown_workers(self) -> None:
+        """主窗口关闭时安全停止后台更新检查与下载线程。"""
+        if self._check_worker is not None and self._check_worker.isRunning():
+            try:
+                self._check_worker.checked.disconnect(self._on_check_finished)
+                self._check_worker.failed.disconnect(self._on_check_failed)
+            except (TypeError, RuntimeError):
+                pass
+            self._check_worker.wait(2000)
+        if self._auto_dl_task is not None and self._auto_dl_task.isRunning():
+            self._auto_dl_task.cancel()
+            self._auto_dl_task.wait(2000)

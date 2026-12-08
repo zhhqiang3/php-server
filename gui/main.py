@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QStatusBar,
     QTabWidget,
@@ -32,7 +33,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core import events, i18n
+from core import events, i18n, updater
+from core.version import APP_VERSION
 from gui.appearance import apply_appearance
 from gui.hosts_page import HostsPage
 from gui.home_page import HomePage
@@ -103,7 +105,19 @@ class MainWindow(QMainWindow):
         left_row.addWidget(self._sb_nginx)
         sb.addWidget(sb_left)
         self._sb_right = QLabel("Localhost 127.0.0.1")
+        self._sb_update = QPushButton("")
+        self._sb_update.setObjectName("statusPhp")
+        self._sb_update.setFlat(True)
+        self._sb_update.setVisible(False)
+        self._sb_update.setToolTip(i18n.tr("status.update_tip"))
+        self._sb_update.clicked.connect(self.settings_page.open_update_dialog)
+        self._update_sb_state: tuple[str, str] = ("idle", APP_VERSION)
+        sb.addPermanentWidget(self._sb_update)
         sb.addPermanentWidget(self._sb_right)
+
+        self.settings_page.update_state_changed.connect(self._on_update_state)
+        self.settings_page.startup_update_found.connect(self._on_startup_update_found)
+        self.settings_page.startup_update_downloaded.connect(self._on_startup_update_downloaded)
         self.php_page.changed.connect(self._sync)
         self.php_page.changed.connect(self.home_page.refresh)
         # 首页点卡片 -> 跳到对应页签
@@ -121,6 +135,13 @@ class MainWindow(QMainWindow):
         self._status_timer.setInterval(2000)
         self._status_timer.timeout.connect(self._sync)
         self._status_timer.start()
+
+        self._startup_update_scheduled = False
+        self._startup_update_timer = QTimer(self)
+        self._startup_update_timer.setSingleShot(True)
+        self._startup_update_timer.setInterval(800)
+        self._startup_update_timer.timeout.connect(self._maybe_check_updates_on_startup)
+
         events.publish("SYSTEM", "app", "岚栈 LanStack 已就绪 · 全局状态已同步")
 
     @staticmethod
@@ -212,6 +233,9 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_sb_php"):
             self._sb_php.setToolTip(i18n.tr("status.php_tip", lang))
             self._sb_nginx_dot.setToolTip(i18n.tr("status.nginx_tip", lang))
+            if hasattr(self, "_sb_update"):
+                self._sb_update.setToolTip(i18n.tr("status.update_tip", lang))
+                self._on_update_state(*self._update_sb_state, lang=lang)
             self._sync()
 
     def _on_imported(self) -> None:
@@ -284,6 +308,58 @@ class MainWindow(QMainWindow):
 
     def _switch_php(self, version: str) -> None:
         self.php_page.switch_to(version)  # 内部会 refresh + emit changed -> _sync
+
+    def _maybe_check_updates_on_startup(self) -> None:
+        if updater.load_update_settings().check_on_startup:
+            self.settings_page.check_updates(background=True)
+
+    def _on_update_state(self, state: str, version: str, *, lang: str | None = None) -> None:
+        self._update_sb_state = (state, version)
+        code = lang or i18n.current_language()
+        if state == "found":
+            self._sb_update.setText(i18n.tr("status.update_found", code, version=version))
+            self._sb_update.setVisible(True)
+        elif state == "downloading":
+            self._sb_update.setText(i18n.tr("status.update_downloading", code, version=version))
+            self._sb_update.setVisible(True)
+        elif state == "ready":
+            self._sb_update.setText(i18n.tr("status.update_ready", code, version=version))
+            self._sb_update.setVisible(True)
+        else:
+            self._sb_update.setVisible(False)
+
+    def _on_startup_update_found(self, release) -> None:
+        ans = QMessageBox.question(
+            self,
+            i18n.tr("update.prompt.found_title"),
+            i18n.tr(
+                "update.prompt.found_body",
+                version=release.version,
+                current=APP_VERSION,
+            ),
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self.settings_page.open_update_dialog()
+
+    def _on_startup_update_downloaded(self, release) -> None:
+        ans = QMessageBox.question(
+            self,
+            i18n.tr("update.prompt.ready_title"),
+            i18n.tr("update.prompt.ready_body", version=release.version),
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self.settings_page.open_update_dialog()
+
+    def showEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        super().showEvent(event)
+        if not self._startup_update_scheduled:
+            self._startup_update_scheduled = True
+            self._startup_update_timer.start()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        self._startup_update_timer.stop()
+        self.settings_page.shutdown_workers()
+        super().closeEvent(event)
 
 
 def main() -> None:

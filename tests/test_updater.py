@@ -1,0 +1,466 @@
+"""版本更新方案单元测试与 GUI 交互测试。"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from core import paths
+from core.version import APP_VERSION
+
+
+def _make_fake_exe(payload: bytes = b"MZ\x90\x00" + b"LanStackTestExe" * 64) -> bytes:
+    return payload
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_version_comparison():
+    from core import updater
+
+    assert updater.is_newer_version("v0.3.2", "0.3.1")
+    assert updater.is_newer_version("0.4.0", "0.3.99")
+    assert updater.is_newer_version("0.3.2", "0.3.2-beta.1")
+    assert not updater.is_newer_version("v0.3.1", "0.3.1")
+    assert not updater.is_newer_version("0.3.1.0", "0.3.1")
+    assert not updater.is_newer_version("0.3.0", "0.3.1")
+
+
+def test_update_settings_persistence_and_install_dir(sandbox):
+    from core import updater
+
+    defaults = updater.load_update_settings()
+    assert defaults.check_on_startup is True
+    assert defaults.auto_download is False
+    assert defaults.install_dir == ""
+    assert updater.effective_install_dir() == sandbox.resolve()
+
+    custom = sandbox / "custom-dir"
+    saved = updater.save_update_settings(
+        check_on_startup=False,
+        auto_download=True,
+        install_dir=custom,
+    )
+    assert saved.check_on_startup is False
+    assert saved.auto_download is True
+    assert saved.install_dir == str(custom)
+    assert updater.effective_install_dir() == custom.resolve()
+
+    reset = updater.save_update_settings(install_dir="")
+    assert reset.install_dir == ""
+    assert updater.effective_install_dir() == sandbox.resolve()
+
+
+def test_check_for_update_picks_exe_and_zip(sandbox, monkeypatch):
+    from core import updater
+
+    class _Resp:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    monkeypatch.setattr(
+        updater.requests,
+        "get",
+        lambda *_a, **_kw: _Resp(
+            {
+                "tag_name": "v9.9.0",
+                "name": "LanStack v9.9.0",
+                "body": "- Feature A\n- Fix B",
+                "published_at": "2026-12-08T12:00:00Z",
+                "html_url": "https://github.com/zhhqiang3/php-server/releases/tag/v9.9.0",
+                "assets": [
+                    {
+                        "name": "source.tar.gz",
+                        "browser_download_url": "https://example.com/src.tar.gz",
+                        "size": 100,
+                    },
+                    {
+                        "name": "php-server.exe",
+                        "browser_download_url": "https://example.com/php-server.exe",
+                        "size": 2048,
+                        "digest": "sha256:abc123",
+                    },
+                ],
+            }
+        ),
+    )
+
+    res = updater.check_for_update("0.3.1")
+    assert res.has_update is True
+    assert res.release is not None
+    assert res.release.version == "9.9.0"
+    assert res.release.asset_name == "php-server.exe"
+    assert res.release.sha256 == "abc123"
+    assert res.release.asset_size == 2048
+
+    # 同版本应判为无更新；仅提供 zip 时也能选中 zip 资源
+    monkeypatch.setattr(
+        updater.requests,
+        "get",
+        lambda *_a, **_kw: _Resp(
+            {
+                "tag_name": f"v{APP_VERSION}",
+                "assets": [
+                    {
+                        "name": f"lanstack-v{APP_VERSION}.zip",
+                        "browser_download_url": "https://example.com/lanstack.zip",
+                        "size": 512,
+                    }
+                ],
+            }
+        ),
+    )
+    same = updater.check_for_update(APP_VERSION)
+    assert same.has_update is False
+    assert same.release is not None
+    assert same.release.asset_name.endswith(".zip")
+
+
+def test_download_update_verifies_pe_sha256_and_uses_cache(sandbox, monkeypatch):
+    from core import updater
+
+    payload = _make_fake_exe()
+    rel = updater.ReleaseInfo(
+        version="0.3.2",
+        tag_name="v0.3.2",
+        name="v0.3.2",
+        notes="",
+        published_at="",
+        html_url="https://example.com/rel",
+        asset_name="php-server.exe",
+        asset_url="https://example.com/php-server.exe",
+        asset_size=len(payload),
+        sha256=_sha256(payload),
+    )
+
+    calls = 0
+
+    def fake_download(url, dest, progress=None, cancel=None):
+        nonlocal calls
+        calls += 1
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(payload)
+        if progress:
+            progress(len(payload), len(payload), 1024.0, 0.0)
+        return dest
+
+    monkeypatch.setattr(updater, "download", fake_download)
+    first = updater.download_update(rel)
+    assert first.is_file()
+    assert calls == 1
+
+    # 第二次直接命中已校验缓存
+    second = updater.download_update(rel)
+    assert second == first
+    assert calls == 1
+
+    # 损坏的 SHA256 应拒绝并清理坏包
+    bad_rel = updater.ReleaseInfo(
+        **{**rel.__dict__, "version": "0.3.3", "sha256": "0" * 64}
+    )
+    with pytest.raises(RuntimeError, match="校验失败"):
+        updater.download_update(bad_rel)
+    assert not updater.package_path_for(bad_rel).exists()
+
+    # 非 PE 文件头也应拒绝
+    monkeypatch.setattr(
+        updater,
+        "download",
+        lambda url, dest, progress=None, cancel=None: (
+            dest.parent.mkdir(parents=True, exist_ok=True),
+            dest.write_bytes(b"<html>not an exe</html>"),
+            dest,
+        )[-1],
+    )
+    html_rel = updater.ReleaseInfo(
+        **{**rel.__dict__, "version": "0.3.4", "asset_size": 0, "sha256": ""}
+    )
+    with pytest.raises(RuntimeError, match="校验失败"):
+        updater.download_update(html_rel)
+
+
+def test_install_update_direct_exe_to_custom_dir_and_copy_config(sandbox):
+    from core import updater
+
+    paths.save_config({"ui": {"language": "en"}})
+    site_conf = sandbox / "data" / "sites" / "demo.conf"
+    site_conf.parent.mkdir(parents=True, exist_ok=True)
+    site_conf.write_text("server {}", encoding="utf-8")
+
+    pkg = sandbox / "data" / "updates" / "0.3.2" / "php-server.exe"
+    pkg.parent.mkdir(parents=True, exist_ok=True)
+    payload = _make_fake_exe(b"MZ" + b"NEW_VERSION_BIN" * 20)
+    pkg.write_bytes(payload)
+
+    target_dir = sandbox / "installed_v032"
+    res = updater.install_update(
+        pkg,
+        target_dir,
+        copy_config=True,
+        relaunch=False,
+        launch_detached=False,
+    )
+    assert res.mode == "direct"
+    assert res.needs_restart is False
+    assert (target_dir / "php-server.exe").read_bytes() == payload
+    assert (target_dir / "config" / "config.yaml").exists()
+    assert (target_dir / "data" / "sites" / "demo.conf").read_text(encoding="utf-8") == "server {}"
+    assert res.copied_config_files == 2
+
+
+def test_install_update_zip_protects_user_data_and_blocks_zip_slip(sandbox):
+    from core import updater
+
+    target_dir = sandbox / "zip_target"
+    existing_cfg = target_dir / "config" / "config.yaml"
+    existing_cfg.parent.mkdir(parents=True, exist_ok=True)
+    existing_cfg.write_text("ui:\n  language: ja\n", encoding="utf-8")
+
+    pkg = sandbox / "data" / "updates" / "0.3.2" / "lanstack-v0.3.2.zip"
+    pkg.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(pkg, "w") as zf:
+        zf.writestr("lanstack-v0.3.2/php-server.exe", _make_fake_exe(b"MZ_ZIP_EXE"))
+        zf.writestr("lanstack-v0.3.2/config/config.yaml", "ui:\n  language: en\n")
+        zf.writestr("lanstack-v0.3.2/README.md", "# Updated")
+
+    res = updater.install_update(
+        pkg,
+        target_dir,
+        relaunch=False,
+        launch_detached=False,
+    )
+    assert res.mode == "direct"
+    assert (target_dir / "php-server.exe").read_bytes() == b"MZ_ZIP_EXE"
+    assert (target_dir / "README.md").read_text(encoding="utf-8") == "# Updated"
+    # 目标目录原有 config.yaml 不得被压缩包覆盖
+    assert "language: ja" in existing_cfg.read_text(encoding="utf-8")
+
+    evil_zip = sandbox / "evil.zip"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("../../outside.txt", "pwn")
+    evil_zip.write_bytes(buf.getvalue())
+    with pytest.raises(ValueError, match="不安全路径"):
+        updater.install_update(evil_zip, target_dir, relaunch=False, launch_detached=False)
+
+
+def test_install_update_self_replace_generates_ps1_helper(sandbox, monkeypatch):
+    from core import updater
+
+    target_dir = sandbox / "app_home"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    running_exe = target_dir / "php-server.exe"
+    running_exe.write_bytes(_make_fake_exe(b"MZ_OLD"))
+
+    monkeypatch.setattr(updater.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater.sys, "executable", str(running_exe), raising=False)
+
+    new_pkg = sandbox / "data" / "updates" / "0.3.2" / "php-server.exe"
+    new_pkg.parent.mkdir(parents=True, exist_ok=True)
+    new_pkg.write_bytes(_make_fake_exe(b"MZ_NEW"))
+
+    res = updater.install_update(
+        new_pkg,
+        target_dir,
+        relaunch=True,
+        launch_detached=False,
+    )
+    assert res.mode == "self_replace"
+    assert res.needs_restart is True
+    assert res.helper_script is not None and res.helper_script.is_file()
+    ps_text = res.helper_script.read_text(encoding="utf-8-sig")
+    assert "Copy-Item" in ps_text
+    assert "Start-Process" in ps_text
+    assert str(target_dir) in ps_text
+
+
+def test_settings_page_update_controls_and_auto_download_flow(qapp, sandbox, monkeypatch):
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtCore import QEventLoop, QTimer
+
+    from core import updater
+    from gui.settings_page import SettingsPage
+
+    page = SettingsPage()
+    assert page.startup_check_switch.isChecked() is True
+    assert page.auto_download_switch.isChecked() is False
+
+    page.startup_check_switch.click()
+    page.auto_download_switch.click()
+    saved = updater.load_update_settings()
+    assert saved.check_on_startup is False
+    assert saved.auto_download is True
+
+    # 模拟启动检查发现新版且开启了自动下载
+    payload = _make_fake_exe()
+    rel = updater.ReleaseInfo(
+        version="0.3.2",
+        tag_name="v0.3.2",
+        name="v0.3.2",
+        notes="New release",
+        published_at="",
+        html_url="https://example.com/rel",
+        asset_name="php-server.exe",
+        asset_url="https://example.com/php-server.exe",
+        asset_size=len(payload),
+        sha256=_sha256(payload),
+    )
+
+    def fake_dl_update(release, progress=None, cancel=None):
+        dest = updater.package_path_for(release)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(payload)
+        if progress:
+            progress(len(payload), len(payload), 2048.0, 0.0)
+        return dest
+
+    monkeypatch.setattr(updater, "download_update", fake_dl_update)
+
+    ready_releases = []
+    loop = QEventLoop()
+    page.startup_update_downloaded.connect(lambda r: (ready_releases.append(r), loop.quit()))
+    QTimer.singleShot(2000, loop.quit)
+
+    page._check_from_startup = True
+    page._on_check_finished(
+        updater.UpdateCheckResult(
+            current_version=APP_VERSION,
+            has_update=True,
+            release=rel,
+            checked_at="2026-12-08 12:00:00",
+        )
+    )
+    if not ready_releases:
+        loop.exec()
+
+    assert len(ready_releases) == 1
+    assert ready_releases[0].version == "0.3.2"
+    assert page._update_state == "ready"
+    assert not page.install_update_btn.isHidden()
+
+
+def test_update_dialog_installs_to_custom_dir(qapp, sandbox, monkeypatch):
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtCore import QEventLoop, QTimer
+    from PyQt6.QtWidgets import QMessageBox
+
+    from core import updater
+    from gui.update_dialog import UpdateDialog
+
+    paths.save_config({"ui": {"language": "zh-CN"}})
+    payload = _make_fake_exe(b"MZ_DIALOG_INSTALL")
+    rel = updater.ReleaseInfo(
+        version="0.3.2",
+        tag_name="v0.3.2",
+        name="LanStack v0.3.2",
+        notes="- 改进更新安装流程",
+        published_at="",
+        html_url="https://example.com/rel",
+        asset_name="php-server.exe",
+        asset_url="https://example.com/php-server.exe",
+        asset_size=len(payload),
+        sha256=_sha256(payload),
+    )
+
+    def fake_dl_update(release, progress=None, cancel=None):
+        dest = updater.package_path_for(release)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(payload)
+        return dest
+
+    monkeypatch.setattr(updater, "download_update", fake_dl_update)
+    monkeypatch.setattr(QMessageBox, "information", lambda *_a, **_kw: QMessageBox.StandardButton.Ok)
+
+    dlg = UpdateDialog(rel, launch_detached=False)
+    custom_dir = sandbox / "my_lanstack_install"
+    dlg.dir_edit.setText(str(custom_dir))
+    assert dlg.copy_config_check.isEnabled()
+    assert dlg.copy_config_check.isChecked()
+
+    loop = QEventLoop()
+    dlg.accepted.connect(loop.quit)
+    QTimer.singleShot(3000, loop.quit)
+    dlg._start_install()
+    if dlg.install_result is None:
+        loop.exec()
+
+    assert dlg.install_result is not None
+    assert (custom_dir / "php-server.exe").read_bytes() == payload
+    assert (custom_dir / "config" / "config.yaml").exists()
+    assert updater.load_update_settings().install_dir == str(custom_dir)
+
+
+def test_main_window_startup_check_respects_preference_and_status_bar(
+    qapp, sandbox, fake_php, monkeypatch
+):
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtCore import QEventLoop, QTimer
+    from PyQt6.QtWidgets import QMessageBox
+
+    import core.nginx_manager as nm
+    from core import updater
+    from gui.main import MainWindow
+
+    monkeypatch.setattr(nm.NginxManager, "running", lambda self: False)
+    monkeypatch.setattr(nm.NginxManager, "version", lambda self: None)
+    monkeypatch.setattr(nm.NginxManager, "installed", lambda self: False)
+
+    calls = 0
+
+    def fake_check():
+        nonlocal calls
+        calls += 1
+        return updater.UpdateCheckResult(
+            current_version=APP_VERSION,
+            has_update=True,
+            release=updater.ReleaseInfo(
+                version="0.9.9",
+                tag_name="v0.9.9",
+                name="v0.9.9",
+                notes="notes",
+                published_at="",
+                html_url="https://example.com/rel",
+                asset_name="php-server.exe",
+                asset_url="https://example.com/php-server.exe",
+                asset_size=128,
+            ),
+            checked_at="2026-12-08 12:00:00",
+        )
+
+    monkeypatch.setattr(updater, "check_for_update", fake_check)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_kw: QMessageBox.StandardButton.No)
+
+    win = MainWindow()
+    win._startup_update_timer.stop()
+
+    # 关闭启动检查时，触发检查方法不应发网络请求
+    updater.save_update_settings(check_on_startup=False)
+    win._maybe_check_updates_on_startup()
+    assert calls == 0
+
+    # 开启启动检查且关闭自动下载时，发现新版后显示状态栏提醒但保持 found 状态
+    updater.save_update_settings(check_on_startup=True, auto_download=False)
+    loop = QEventLoop()
+    win.settings_page.startup_update_found.connect(lambda _r: loop.quit())
+    QTimer.singleShot(2000, loop.quit)
+    win._maybe_check_updates_on_startup()
+    if win.settings_page._update_state != "found":
+        loop.exec()
+
+    assert calls == 1
+    assert win.settings_page._update_state == "found"
+    assert not win._sb_update.isHidden()
+    assert "0.9.9" in win._sb_update.text()
+    win.close()

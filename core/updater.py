@@ -1,0 +1,578 @@
+"""LanStack 版本更新：检查 GitHub Releases、后台下载与指定目录安装/自更新。"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import requests
+
+from core.downloader import ProgressFn, download
+from core.paths import load_config, resolve, save_config
+from core.version import APP_VERSION
+
+GITHUB_REPO = "zhhqiang3/php-server"
+LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+DEFAULT_EXE_NAME = "php-server.exe"
+
+_VER_NUM_RE = re.compile(r"\d+")
+
+
+@dataclass(frozen=True)
+class UpdateSettings:
+    check_on_startup: bool = True
+    auto_download: bool = False
+    install_dir: str = ""
+    skipped_version: str = ""
+
+
+@dataclass(frozen=True)
+class ReleaseInfo:
+    version: str
+    tag_name: str
+    name: str
+    notes: str
+    published_at: str
+    html_url: str
+    asset_name: str = ""
+    asset_url: str = ""
+    asset_size: int = 0
+    sha256: str = ""
+
+
+@dataclass(frozen=True)
+class UpdateCheckResult:
+    current_version: str
+    has_update: bool
+    release: ReleaseInfo | None
+    checked_at: str
+
+
+@dataclass(frozen=True)
+class InstallResult:
+    mode: str  # "direct" | "self_replace"
+    target_dir: Path
+    target_exe: Path | None
+    needs_restart: bool = False
+    relaunched: bool = False
+    helper_script: Path | None = None
+    copied_config_files: int = 0
+
+
+def parse_version(version_str: str) -> tuple[tuple[int, ...], int]:
+    """把版本号转为可比较的 ((major, minor, patch, ...), stable_flag)。"""
+    raw = str(version_str or "").strip().lstrip("vV")
+    if not raw:
+        return (0,), 1
+    main, sep, pre = raw.partition("-")
+    parts = [int(n) for n in _VER_NUM_RE.findall(main)]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    if not parts:
+        parts = [0]
+    stable = 0 if sep and pre else 1
+    return tuple(parts), stable
+
+
+def normalize_version(version_str: str) -> str:
+    return str(version_str or "").strip().lstrip("vV")
+
+
+def is_newer_version(remote: str, local: str = APP_VERSION) -> bool:
+    r_nums, r_stable = parse_version(remote)
+    l_nums, l_stable = parse_version(local)
+    max_len = max(len(r_nums), len(l_nums))
+    r_padded = r_nums + (0,) * (max_len - len(r_nums))
+    l_padded = l_nums + (0,) * (max_len - len(l_nums))
+    if r_padded != l_padded:
+        return r_padded > l_padded
+    return r_stable > l_stable
+
+
+def load_update_settings() -> UpdateSettings:
+    """从 config.yaml 读取 update 配置。"""
+    cfg = load_config()
+    raw = cfg.get("update")
+    if not isinstance(raw, dict):
+        raw = {}
+    return UpdateSettings(
+        check_on_startup=bool(raw.get("check_on_startup", True)),
+        auto_download=bool(raw.get("auto_download", False)),
+        install_dir=str(raw.get("install_dir", "") or "").strip(),
+        skipped_version=normalize_version(str(raw.get("skipped_version", "") or "")),
+    )
+
+
+def save_update_settings(
+    *,
+    check_on_startup: bool | None = None,
+    auto_download: bool | None = None,
+    install_dir: str | Path | None = None,
+    skipped_version: str | None = None,
+) -> UpdateSettings:
+    """持久化版本更新偏好到 config.yaml。"""
+    cfg = load_config()
+    sec = cfg.setdefault("update", {})
+    if not isinstance(sec, dict):
+        sec = {}
+        cfg["update"] = sec
+    if check_on_startup is not None:
+        sec["check_on_startup"] = bool(check_on_startup)
+    if auto_download is not None:
+        sec["auto_download"] = bool(auto_download)
+    if install_dir is not None:
+        sec["install_dir"] = str(install_dir).strip()
+    if skipped_version is not None:
+        sec["skipped_version"] = normalize_version(skipped_version)
+    save_config(cfg)
+    return load_update_settings()
+
+
+def effective_install_dir(install_dir: str | Path | None = None) -> Path:
+    """解析更新目标安装目录；未指定时默认使用当前程序根目录。"""
+    if install_dir is None:
+        raw = load_update_settings().install_dir
+    else:
+        raw = str(install_dir).strip()
+    if not raw:
+        return resolve(".")
+    return resolve(raw)
+
+
+def updates_dir() -> Path:
+    """暂存已下载更新包的目录（放在 data/updates 下，不污染目标安装目录）。"""
+    return resolve("data/updates")
+
+
+def _pick_asset(assets: list[dict]) -> dict | None:
+    if not assets:
+        return None
+    normalized = [a for a in assets if isinstance(a, dict) and a.get("browser_download_url")]
+    if not normalized:
+        return None
+
+    def score(asset: dict) -> tuple[int, str]:
+        name = str(asset.get("name") or "").lower()
+        if name == DEFAULT_EXE_NAME:
+            return (0, name)
+        if name.endswith(".exe") and ("php-server" in name or "lanstack" in name):
+            return (1, name)
+        if name.endswith(".exe"):
+            return (2, name)
+        if name.endswith(".zip") and ("php-server" in name or "lanstack" in name):
+            return (3, name)
+        if name.endswith(".zip"):
+            return (4, name)
+        return (9, name)
+
+    best = min(normalized, key=score)
+    if score(best)[0] >= 9:
+        return None
+    return best
+
+
+def _extract_sha256(asset: dict) -> str:
+    digest = str(asset.get("digest") or "").strip()
+    if digest.lower().startswith("sha256:"):
+        return digest.split(":", 1)[1].strip().lower()
+    return ""
+
+
+def check_for_update(
+    current_version: str = APP_VERSION,
+    *,
+    api_url: str = LATEST_RELEASE_API,
+    timeout: int = 12,
+) -> UpdateCheckResult:
+    """查询 GitHub 最新 Release 并比较版本。"""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"LanStack/{current_version}",
+    }
+    resp = requests.get(api_url, headers=headers, timeout=timeout)
+    resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError("Invalid release response")
+
+    tag_name = str(data.get("tag_name") or "").strip()
+    version = normalize_version(tag_name or str(data.get("name") or ""))
+    if not version:
+        raise ValueError("Release tag missing")
+
+    asset = _pick_asset(data.get("assets") or [])
+    release = ReleaseInfo(
+        version=version,
+        tag_name=tag_name or f"v{version}",
+        name=str(data.get("name") or tag_name or version).strip(),
+        notes=str(data.get("body") or "").strip(),
+        published_at=str(data.get("published_at") or "").strip(),
+        html_url=str(data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases/latest"),
+        asset_name=str(asset.get("name") or "") if asset else "",
+        asset_url=str(asset.get("browser_download_url") or "") if asset else "",
+        asset_size=int(asset.get("size") or 0) if asset else 0,
+        sha256=_extract_sha256(asset) if asset else "",
+    )
+    checked_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return UpdateCheckResult(
+        current_version=normalize_version(current_version),
+        has_update=is_newer_version(release.version, current_version),
+        release=release,
+        checked_at=checked_at,
+    )
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _verify_downloaded_file(path: Path, release: ReleaseInfo) -> bool:
+    if not path.is_file():
+        return False
+    size = path.stat().st_size
+    if size <= 0:
+        return False
+    if release.asset_size > 0 and size != release.asset_size:
+        return False
+    if release.sha256 and _file_sha256(path) != release.sha256.lower():
+        return False
+    suffix = path.suffix.lower()
+    if suffix == ".exe":
+        with path.open("rb") as f:
+            if f.read(2) != b"MZ":
+                return False
+    elif suffix == ".zip":
+        if not zipfile.is_zipfile(path):
+            return False
+    return True
+
+
+def package_path_for(release: ReleaseInfo) -> Path:
+    name = Path(release.asset_name or DEFAULT_EXE_NAME).name
+    ver_dir = re.sub(r"[^A-Za-z0-9._-]+", "_", release.version or "latest")
+    return updates_dir() / ver_dir / name
+
+
+def cached_download_path(release: ReleaseInfo) -> Path | None:
+    if not release.asset_name and not release.asset_url:
+        return None
+    candidate = package_path_for(release)
+    if _verify_downloaded_file(candidate, release):
+        return candidate
+    return None
+
+
+def download_update(
+    release: ReleaseInfo,
+    *,
+    progress: ProgressFn | None = None,
+    cancel=None,
+) -> Path:
+    """下载更新包到暂存目录并做基本完整性校验。"""
+    if not release.asset_url:
+        raise RuntimeError("当前 Release 未提供可直接下载的安装包，请前往发布页手动下载。")
+
+    dest = package_path_for(release)
+    if _verify_downloaded_file(dest, release):
+        if progress:
+            size = dest.stat().st_size
+            progress(size, size, 0.0, 0.0)
+        return dest
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    download(release.asset_url, dest, progress=progress, cancel=cancel)
+    if not _verify_downloaded_file(dest, release):
+        dest.unlink(missing_ok=True)
+        raise RuntimeError(f"下载的更新包校验失败：{dest.name}")
+    return dest
+
+
+def is_self_running_exe(target_exe: Path | None) -> bool:
+    """判断目标 exe 是否正好是当前正在运行的打包 exe。"""
+    if target_exe is None or not getattr(sys, "frozen", False):
+        return False
+    try:
+        return Path(sys.executable).resolve() == target_exe.resolve()
+    except OSError:
+        return False
+
+
+def _target_exe_name(package_name: str) -> str:
+    lower = package_name.lower()
+    if lower.endswith(".exe") and ("php-server" in lower or "lanstack" in lower):
+        return DEFAULT_EXE_NAME
+    return package_name
+
+
+def _safe_extract_zip(
+    zip_path: Path,
+    dest_dir: Path,
+    *,
+    skip_user_dirs: bool = True,
+    existing_root: Path | None = None,
+) -> Path | None:
+    """把更新压缩包解压到 dest_dir；防止路径穿越并保护既有 config/ 与 data/。"""
+    dest_resolved = dest_dir.resolve()
+    check_root = existing_root or dest_dir
+    with zipfile.ZipFile(zip_path) as zf:
+        names = [m.filename.replace("\\", "/").lstrip("/") for m in zf.infolist() if m.filename]
+        non_empty = [n for n in names if n and not n.endswith("/")]
+        strip_prefix = ""
+        if non_empty:
+            first_parts = {n.split("/", 1)[0] for n in non_empty}
+            if len(first_parts) == 1 and all("/" in n for n in non_empty):
+                sole = next(iter(first_parts))
+                if sole.lower() not in {"config", "data", "assets"}:
+                    strip_prefix = sole + "/"
+
+        found_exe: Path | None = None
+        for member in zf.infolist():
+            raw = member.filename.replace("\\", "/").lstrip("/")
+            if strip_prefix and raw.startswith(strip_prefix):
+                rel = raw[len(strip_prefix) :]
+            else:
+                rel = raw
+            if not rel or rel.endswith("/"):
+                continue
+            rel_path = Path(rel)
+            if rel_path.is_absolute() or ".." in rel_path.parts or ":" in rel_path.parts[0]:
+                raise ValueError(f"压缩包包含不安全路径: {member.filename}")
+            if skip_user_dirs and rel_path.parts[0].lower() in {"config", "data"}:
+                if (check_root / rel_path).exists():
+                    continue
+            target = (dest_dir / rel_path).resolve()
+            if dest_resolved not in target.parents and target != dest_resolved:
+                raise ValueError(f"压缩包路径超出目标目录: {member.filename}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member) as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            if target.name.lower() == DEFAULT_EXE_NAME:
+                found_exe = target
+            elif found_exe is None and target.suffix.lower() == ".exe":
+                found_exe = target
+    return found_exe
+
+
+def _copy_user_config(src_root: Path, dst_root: Path) -> int:
+    """迁移配置到指定新目录时复制缺失的 config/ 与 data/sites/ 文件（不覆盖目标已有文件）。"""
+    copied = 0
+    for rel_sub in (Path("config"), Path("data") / "sites"):
+        src_dir = src_root / rel_sub
+        if not src_dir.is_dir():
+            continue
+        for item in src_dir.rglob("*"):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(src_root)
+            dst_file = dst_root / rel
+            if dst_file.exists():
+                continue
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, dst_file)
+            copied += 1
+    return copied
+
+
+def _ps_quote(value: str | Path) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def prepare_self_update(
+    payload_dir: Path,
+    target_dir: Path,
+    target_exe: Path,
+    *,
+    relaunch: bool = True,
+    pid: int | None = None,
+) -> Path:
+    """生成退出后执行的 PowerShell 自更新脚本，解决 Windows 下无法覆盖运行中 exe 的限制。"""
+    wait_pid = pid if pid is not None else os.getpid()
+    script_path = updates_dir() / f"apply_update_{wait_pid}.ps1"
+    script_path.parent.mkdir(parents=True, exist_ok=True)
+
+    relaunch_block = (
+        f"if (Test-Path -LiteralPath {_ps_quote(target_exe)}) {{\n"
+        f"    Start-Process -FilePath {_ps_quote(target_exe)} -WorkingDirectory {_ps_quote(target_dir)}\n"
+        f"}}"
+        if relaunch
+        else ""
+    )
+
+    script = f"""$ErrorActionPreference = 'Stop'
+$waitPid = {wait_pid}
+$sourceDir = {_ps_quote(payload_dir)}
+$targetDir = {_ps_quote(target_dir)}
+$scriptPath = {_ps_quote(script_path)}
+
+for ($i = 0; $i -lt 120; $i++) {{
+    if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) {{
+        break
+    }}
+    Start-Sleep -Milliseconds 250
+}}
+Start-Sleep -Milliseconds 300
+
+for ($attempt = 0; $attempt -lt 10; $attempt++) {{
+    try {{
+        Copy-Item -Path (Join-Path $sourceDir '*') -Destination $targetDir -Recurse -Force
+        break
+    }} catch {{
+        if ($attempt -eq 9) {{ throw }}
+        Start-Sleep -Milliseconds 500
+    }}
+}}
+
+{relaunch_block}
+Remove-Item -LiteralPath $sourceDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+"""
+    script_path.write_text(script, encoding="utf-8-sig")
+    return script_path
+
+
+def launch_self_update_helper(script_path: Path) -> None:
+    """以无窗口独立后台进程启动 PowerShell 自更新脚本。"""
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+        subprocess, "DETACHED_PROCESS", 0
+    )
+    subprocess.Popen(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script_path),
+        ],
+        creationflags=creation_flags,
+        close_fds=True,
+    )
+
+
+def launch_installed_app(target_exe: Path) -> None:
+    """独立启动指定目录下的新版程序。"""
+    creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+    )
+    subprocess.Popen(
+        [str(target_exe)],
+        cwd=str(target_exe.parent),
+        creationflags=creation_flags,
+        close_fds=True,
+    )
+
+
+def install_update(
+    package_path: Path,
+    install_dir: str | Path | None = None,
+    *,
+    copy_config: bool = False,
+    relaunch: bool = True,
+    launch_detached: bool = True,
+) -> InstallResult:
+    """把已下载更新包安装到指定目录（不同目录直接安装；替换运行中 exe 走自更新脚本）。"""
+    pkg = Path(package_path)
+    if not pkg.is_file():
+        raise FileNotFoundError(f"更新包不存在: {pkg}")
+
+    target_dir = effective_install_dir(install_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    suffix = pkg.suffix.lower()
+
+    if suffix == ".zip":
+        self_exe = target_dir / DEFAULT_EXE_NAME
+        if is_self_running_exe(self_exe):
+            stage_dir = Path(tempfile.mkdtemp(prefix="stage_", dir=str(updates_dir())))
+            staged_exe = _safe_extract_zip(
+                pkg,
+                stage_dir,
+                skip_user_dirs=True,
+                existing_root=target_dir,
+            )
+            if staged_exe is None:
+                staged_exe = stage_dir / DEFAULT_EXE_NAME
+            script = prepare_self_update(
+                stage_dir,
+                target_dir,
+                self_exe,
+                relaunch=relaunch,
+            )
+            if launch_detached:
+                launch_self_update_helper(script)
+            return InstallResult(
+                mode="self_replace",
+                target_dir=target_dir,
+                target_exe=self_exe,
+                needs_restart=True,
+                relaunched=False,
+                helper_script=script,
+            )
+
+        target_exe = _safe_extract_zip(pkg, target_dir, skip_user_dirs=True)
+    else:
+        exe_name = _target_exe_name(pkg.name)
+        target_exe = target_dir / exe_name
+        if is_self_running_exe(target_exe):
+            stage_dir = Path(tempfile.mkdtemp(prefix="stage_", dir=str(updates_dir())))
+            shutil.copy2(pkg, stage_dir / exe_name)
+            script = prepare_self_update(
+                stage_dir,
+                target_dir,
+                target_exe,
+                relaunch=relaunch,
+            )
+            if launch_detached:
+                launch_self_update_helper(script)
+            return InstallResult(
+                mode="self_replace",
+                target_dir=target_dir,
+                target_exe=target_exe,
+                needs_restart=True,
+                relaunched=False,
+                helper_script=script,
+            )
+
+        tmp_exe = target_dir / f".{exe_name}.tmp"
+        try:
+            shutil.copy2(pkg, tmp_exe)
+            tmp_exe.replace(target_exe)
+        except PermissionError as exc:
+            tmp_exe.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"无法写入目标文件 {target_exe}，请先关闭该目录中正在运行的程序。"
+            ) from exc
+        except BaseException:
+            tmp_exe.unlink(missing_ok=True)
+            raise
+
+    copied = 0
+    src_root = resolve(".")
+    if copy_config and target_dir.resolve() != src_root.resolve():
+        copied = _copy_user_config(src_root, target_dir)
+
+    relaunched = False
+    if relaunch and launch_detached and target_exe is not None and target_exe.is_file():
+        launch_installed_app(target_exe)
+        relaunched = True
+
+    return InstallResult(
+        mode="direct",
+        target_dir=target_dir,
+        target_exe=target_exe,
+        needs_restart=False,
+        relaunched=relaunched,
+        copied_config_files=copied,
+    )
