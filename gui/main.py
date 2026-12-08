@@ -148,7 +148,12 @@ class MainWindow(QMainWindow):
         self._startup_update_timer = QTimer(self)
         self._startup_update_timer.setSingleShot(True)
         self._startup_update_timer.setInterval(800)
-        self._startup_update_timer.timeout.connect(self._maybe_check_updates_on_startup)
+        self._startup_update_timer.timeout.connect(self._on_startup_update_timer)
+
+    def _on_startup_update_timer(self) -> None:
+        # 先处理上次自更新的遗留结果（失败要弹窗），再做常规检查更新
+        self._report_pending_update_result()
+        self._maybe_check_updates_on_startup()
 
         events.publish("SYSTEM", "app", "岚栈 LanStack 已就绪 · 全局状态已同步")
 
@@ -320,6 +325,24 @@ class MainWindow(QMainWindow):
     def _maybe_check_updates_on_startup(self) -> None:
         if updater.load_update_settings().check_on_startup:
             self.settings_page.check_updates(background=True)
+
+    def _report_pending_update_result(self) -> None:
+        """启动时读取上次自更新助手的执行结果：失败弹窗告知，成功只记事件。"""
+        result = updater.take_last_update_result()
+        if not result:
+            return
+        status = str(result.get("status") or "")
+        version = str(result.get("version") or "")
+        detail = str(result.get("detail") or "")
+        if status == "success":
+            events.publish("SUCCESS", "updater", f"上次应用内更新已完成：v{version}")
+            return
+        events.publish("ERROR", "updater", f"上次应用内更新未完成（{status}）：{detail or version}")
+        if status == "timeout":
+            body = i18n.tr("update.result.timeout_body", version=version)
+        else:
+            body = i18n.tr("update.result.failed_body", version=version, detail=detail)
+        QMessageBox.warning(self, i18n.tr("update.result.failed_title"), body)
 
     def _on_update_state(self, state: str, version: str, *, lang: str | None = None) -> None:
         self._update_sb_state = (state, version)

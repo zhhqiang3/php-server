@@ -381,6 +381,7 @@ def test_update_dialog_installs_to_custom_dir(qapp, sandbox, monkeypatch):
         return dest
 
     monkeypatch.setattr(updater, "download_update", fake_dl_update)
+    monkeypatch.setattr(updater, "running_instances_of", lambda exe=None, **kw: [])
     monkeypatch.setattr(QMessageBox, "information", lambda *_a, **_kw: QMessageBox.StandardButton.Ok)
 
     dlg = UpdateDialog(rel, launch_detached=False)
@@ -467,11 +468,14 @@ def test_main_window_startup_check_respects_preference_and_status_bar(
 
 
 def test_launch_self_update_helper_avoids_detached_process(sandbox, monkeypatch):
-    """回归：DETACHED_PROCESS 会让 PowerShell -File 脚本静默不执行（退出码 0），
+    """回归：DETACHED_PROCESS 会让 PS -File 脚本静默不执行（退出码 0），
     helper 只能叠加 CREATE_NO_WINDOW，不允许再引入 DETACHED_PROCESS。"""
     import subprocess as _subprocess
 
     from core import updater
+
+    if not hasattr(_subprocess, "CREATE_NO_WINDOW"):
+        pytest.skip("非 Windows 平台没有控制台创建标志")
 
     captured: dict = {}
 
@@ -496,7 +500,9 @@ def test_launch_self_update_helper_avoids_detached_process(sandbox, monkeypatch)
 
 
 def test_prepare_self_update_script_gives_up_on_timeout(sandbox, monkeypatch):
-    """主进程超时未退出时，脚本必须放弃安装并清理暂存目录，不得带锁强拷贝。"""
+    """主进程或同路径实例超时未退出时，脚本必须放弃安装并清理暂存目录，不得带锁强拷贝。"""
+    import re as _re
+
     from core import updater
 
     target_dir = sandbox / "app_home"
@@ -513,15 +519,154 @@ def test_prepare_self_update_script_gives_up_on_timeout(sandbox, monkeypatch):
         target_dir / "php-server.exe",
         relaunch=True,
         pid=123456,
+        version="0.3.4",
     )
     ps_text = script.read_text(encoding="utf-8-sig")
 
-    # 等待上限放宽到 5 分钟（1200 x 250ms），且超时后有明确的放弃分支
-    assert "-lt 1200" in ps_text
+    # 等待上限放宽（≥ 2.5 分钟），不与具体迭代数绑定
+    m = _re.search(r"-lt (\d+)", ps_text)
+    assert m and int(m.group(1)) >= 600
+    # 等待条件包含同路径其它实例（MCP --mcp-http 进程也会锁 exe）
+    assert "Win32_Process" in ps_text and "ExecutablePath" in ps_text
+    # 超时放弃分支必须在 Copy-Item 之前，写结果文件并清理
     guard_idx = ps_text.find("if ($timedOut)")
     copy_idx = ps_text.find("Copy-Item")
     assert guard_idx != -1 and copy_idx != -1 and guard_idx < copy_idx
-    assert "exit 1" in ps_text[guard_idx : guard_idx + 400]
-    # 放弃分支里清理暂存目录与脚本自身
-    cleanup = ps_text[guard_idx : copy_idx]
-    assert "$sourceDir" in cleanup and "$scriptPath" in cleanup
+    timeout_block = ps_text[guard_idx:copy_idx]
+    assert "exit 1" in timeout_block
+    assert "Write-Result 'timeout'" in timeout_block
+    assert "Remove-Staging" in timeout_block
+    # 拷贝失败也要写结果并清理，而不是裸 throw
+    fail_idx = ps_text.find("Write-Result 'copy_failed'")
+    assert fail_idx != -1 and fail_idx > copy_idx
+    # 重启语句包在 try/catch 里，失败不影响清理
+    relaunch_idx = ps_text.find("Start-Process")
+    assert relaunch_idx != -1
+    try_idx = ps_text.rfind("try {", 0, relaunch_idx)
+    catch_idx = ps_text.find("} catch", relaunch_idx)
+    assert try_idx != -1 and catch_idx != -1
+    # 成功结果先于重启写入
+    ok_idx = ps_text.find("Write-Result 'success'")
+    assert ok_idx != -1 and ok_idx < relaunch_idx
+
+
+def test_running_instances_of_filters_by_path_and_pids(sandbox, monkeypatch):
+    """同路径才算实例；默认排除自身与引导进程，路径不同的同名进程不算。"""
+    from core import updater
+
+    exe = sandbox / "app_home" / "php-server.exe"
+    fake = [
+        {"pid": 100, "path": str(exe), "cmdline": "php-server.exe"},  # 自身
+        {"pid": 200, "path": str(exe), "cmdline": "php-server.exe"},  # 引导进程
+        {"pid": 300, "path": str(exe), "cmdline": "php-server.exe --mcp-http"},  # MCP 实例
+        {"pid": 400, "path": "D:\\elsewhere\\php-server.exe", "cmdline": "php-server.exe"},  # 别的目录
+        {"pid": 500, "path": "", "cmdline": "php-server.exe"},  # 无路径信息
+    ]
+    monkeypatch.setattr(updater, "_list_processes_by_name", lambda name: fake)
+    # 默认排除「自身 + 父引导进程」：把当前 pid 家族伪装成 fake 里的 100/200
+    monkeypatch.setattr(updater.os, "getpid", lambda: 100)
+    monkeypatch.setattr(updater.os, "getppid", lambda: 200)
+
+    others = updater.running_instances_of(exe, exclude_pid={100, 200})
+    assert [i["pid"] for i in others] == [300]
+
+    # 不传 exclude_pid 时默认排除自身与其父进程（打包 onefile 的 bootloader）
+    others_default = updater.running_instances_of(exe)
+    assert [i["pid"] for i in others_default] == [300]
+
+
+def test_take_last_update_result_reads_and_clears(sandbox):
+    """结果文件读一次即清除；坏 JSON 按无结果处理。"""
+    import json as _json
+
+    from core import updater
+
+    assert updater.take_last_update_result() is None
+
+    path = updater.update_result_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"status": "copy_failed", "version": "0.3.4", "detail": "boom"}
+    path.write_text(_json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    assert updater.take_last_update_result() == payload
+    assert not path.exists()
+    assert updater.take_last_update_result() is None
+
+    path.write_text("{not json", encoding="utf-8")
+    assert updater.take_last_update_result() is None
+    assert not path.exists()
+
+
+def test_update_dialog_blocks_install_when_other_instances_running(
+    qapp, sandbox, monkeypatch
+):
+    """安装前检测同路径其它实例（含 MCP --mcp-http）：存在则提示并取消安装。"""
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtWidgets import QMessageBox
+
+    from core import updater
+    from gui.update_dialog import UpdateDialog
+
+    rel = updater.ReleaseInfo(
+        version="0.9.9",
+        tag_name="v0.9.9",
+        name="LanStack v0.9.9",
+        notes="",
+        published_at="",
+        html_url="https://example.com/rel",
+        asset_name="php-server.exe",
+        asset_url="https://example.com/php-server.exe",
+        asset_size=10,
+        sha256="",
+    )
+    monkeypatch.setattr(
+        updater,
+        "running_instances_of",
+        lambda exe=None, **kw: [{"pid": 4321, "path": str(exe), "cmdline": "x"}],
+    )
+    warned: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda *_a, **_kw: warned.append(_a[2]) or QMessageBox.StandardButton.Ok
+    )
+    monkeypatch.setattr(
+        updater, "download_update", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("不应开始下载"))
+    )
+
+    dlg = UpdateDialog(rel, launch_detached=False)
+    dlg._start_install()
+
+    assert dlg._task is None  # 没有进入安装任务
+    assert len(warned) == 1 and "4321" in warned[0]
+
+
+def test_main_window_reports_pending_update_result(qapp, sandbox, monkeypatch):
+    """启动时读取上次自更新结果：失败弹窗提示且不受「启动检查」开关影响。"""
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtWidgets import QMessageBox
+
+    import core.nginx_manager as nm
+    from core import updater
+    from gui.main import MainWindow
+
+    monkeypatch.setattr(nm.NginxManager, "running", lambda self: False)
+    monkeypatch.setattr(nm.NginxManager, "version", lambda self: None)
+    monkeypatch.setattr(nm.NginxManager, "installed", lambda self: False)
+    monkeypatch.setattr(
+        updater,
+        "take_last_update_result",
+        lambda: {"status": "copy_failed", "version": "0.3.4", "detail": "boom"},
+    )
+    shown: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda *_a, **_kw: shown.append(_a[2]) or QMessageBox.StandardButton.Ok,
+    )
+    updater.save_update_settings(check_on_startup=False)
+
+    win = MainWindow()
+    win._on_startup_update_timer()
+    win.close()
+
+    assert len(shown) == 1
+    assert "0.3.4" in shown[0] and "boom" in shown[0]
+

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -390,6 +391,92 @@ def _ps_quote(value: str | Path) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def update_result_path() -> Path:
+    """自更新结果文件路径（助手脚本写入，下次启动读取并提示）。"""
+    return updates_dir() / "update_result.json"
+
+
+def take_last_update_result() -> dict | None:
+    """读取并清除上次自更新结果（成功/失败都只提示一次）。"""
+    path = update_result_path()
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        path.unlink(missing_ok=True)
+        return None
+    path.unlink(missing_ok=True)
+    return data if isinstance(data, dict) else None
+
+
+def _list_processes_by_name(name: str) -> list[dict]:
+    """用 CIM 枚举指定 exe 名的进程，返回 [{pid, path, cmdline}]；查询失败返回空。"""
+    try:
+        out = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Process -Filter \"Name='" + name + "'\" "
+                "| ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)|$($_.CommandLine)\" }",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    result: list[dict] = []
+    for line in out.stdout.splitlines():
+        pid_s, sep1, rest = line.partition("|")
+        path, sep2, cmdline = rest.partition("|")
+        if sep1 and sep2 and pid_s.strip().isdigit():
+            result.append({"pid": int(pid_s), "path": path.strip(), "cmdline": cmdline.strip()})
+    return result
+
+
+def _same_path(a: str, b: Path) -> bool:
+    if not a:
+        return False
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return a.lower() == str(b).lower()
+
+
+def running_instances_of(
+    exe: Path | None = None,
+    *,
+    exclude_pid: int | set[int] | None = None,
+) -> list[dict]:
+    """枚举与 exe 同一路径、仍在运行的实例（默认排除自身及其引导进程）。
+
+    v0.3.3 起 MCP 客户端会拉起 `php-server.exe --mcp-http`，这些进程同样占用
+    exe 文件，是「主窗口已关闭但替换失败」的常见来源，安装前需要先提示用户关闭。
+    """
+    if exe is None:
+        if not getattr(sys, "frozen", False):
+            return []
+        exe = Path(sys.executable)
+    exe = Path(exe)
+    if exclude_pid is None:
+        excluded = {os.getpid(), os.getppid()}
+    elif isinstance(exclude_pid, int):
+        excluded = {exclude_pid}
+    else:
+        excluded = set(exclude_pid)
+    return [
+        info
+        for info in _list_processes_by_name(exe.name)
+        if info["pid"] not in excluded and _same_path(info["path"], exe)
+    ]
+
+
 def prepare_self_update(
     payload_dir: Path,
     target_dir: Path,
@@ -397,16 +484,27 @@ def prepare_self_update(
     *,
     relaunch: bool = True,
     pid: int | None = None,
+    version: str = "",
+    result_path: Path | None = None,
 ) -> Path:
-    """生成退出后执行的 PowerShell 自更新脚本，解决 Windows 下无法覆盖运行中 exe 的限制。"""
+    """生成退出后执行的 PowerShell 自更新脚本，解决 Windows 下无法覆盖运行中 exe 的限制。
+
+    脚本行为：
+    - 最长等 5 分钟，直到主进程与所有同路径实例（含 MCP 拉起的 --mcp-http 进程）都退出
+    - 超时 / 拷贝失败：写结果文件（下次启动经 take_last_update_result 提示）→ 清理 → exit 1
+    - 拷贝成功：先写成功结果 → 尝试重启（失败不影响更新）→ 清理暂存目录与脚本
+    """
     wait_pid = pid if pid is not None else os.getpid()
     script_path = updates_dir() / f"apply_update_{wait_pid}.ps1"
     script_path.parent.mkdir(parents=True, exist_ok=True)
+    res_path = Path(result_path) if result_path is not None else update_result_path()
 
     relaunch_block = (
-        f"if (Test-Path -LiteralPath {_ps_quote(target_exe)}) {{\n"
-        f"    Start-Process -FilePath {_ps_quote(target_exe)} -WorkingDirectory {_ps_quote(target_dir)}\n"
-        f"}}"
+        f"try {{\n"
+        f"    if (Test-Path -LiteralPath {_ps_quote(target_exe)}) {{\n"
+        f"        Start-Process -FilePath {_ps_quote(target_exe)} -WorkingDirectory {_ps_quote(target_dir)}\n"
+        f"    }}\n"
+        f"}} catch {{ }}  # 重启失败（如被杀毒拦截）不影响更新结果，清理照常执行\n"
         if relaunch
         else ""
     )
@@ -415,13 +513,32 @@ def prepare_self_update(
 $waitPid = {wait_pid}
 $sourceDir = {_ps_quote(payload_dir)}
 $targetDir = {_ps_quote(target_dir)}
+$targetExe = {_ps_quote(target_exe)}
 $scriptPath = {_ps_quote(script_path)}
+$resultPath = {_ps_quote(res_path)}
+$exeName = Split-Path -Leaf $targetExe
 
-# 最长等待 5 分钟（1200 x 250ms）；超时说明主进程仍未退出，
-# 此时放弃本次安装并清理暂存目录，绝不带锁强拷贝（必然失败且无提示）。
+function Write-Result([string]$status, [string]$detail) {{
+    $obj = [ordered]@{{ status = $status; version = {_ps_quote(version)}; detail = $detail; finished_at = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') }}
+    try {{
+        $obj | ConvertTo-Json -Compress | Set-Content -LiteralPath $resultPath -Encoding UTF8
+    }} catch {{ }}
+}}
+
+function Remove-Staging {{
+    Remove-Item -LiteralPath $sourceDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+}}
+
+# 最长等待 5 分钟（1200 x 250ms）：等主进程与所有同路径实例退出
+# （MCP 客户端拉起的 --mcp-http 进程同样锁住 exe，必须一并等待）。
+# 超时说明仍有实例未退出，放弃本次安装，绝不带锁强拷贝（必然失败且无提示）。
 $timedOut = $true
 for ($i = 0; $i -lt 1200; $i++) {{
-    if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) {{
+    $others = @(Get-CimInstance Win32_Process -Filter "Name='$exeName'" -ErrorAction SilentlyContinue |
+        Where-Object {{ $_.ExecutablePath -and ($_.ExecutablePath -ieq $targetExe) }})
+    $mainGone = -not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)
+    if ($mainGone -and $others.Count -eq 0) {{
         $timedOut = $false
         break
     }}
@@ -430,24 +547,28 @@ for ($i = 0; $i -lt 1200; $i++) {{
 Start-Sleep -Milliseconds 300
 
 if ($timedOut) {{
-    Remove-Item -LiteralPath $sourceDir -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+    Write-Result 'timeout' '主进程或其它实例（如 MCP --mcp-http）5 分钟内未退出，本次更新已取消'
+    Remove-Staging
     exit 1
 }}
 
 for ($attempt = 0; $attempt -lt 10; $attempt++) {{
     try {{
         Copy-Item -Path (Join-Path $sourceDir '*') -Destination $targetDir -Recurse -Force
+        Write-Result 'success' ''
         break
     }} catch {{
-        if ($attempt -eq 9) {{ throw }}
+        if ($attempt -eq 9) {{
+            Write-Result 'copy_failed' ('替换文件失败: ' + $_.Exception.Message)
+            Remove-Staging
+            exit 1
+        }}
         Start-Sleep -Milliseconds 500
     }}
 }}
 
 {relaunch_block}
-Remove-Item -LiteralPath $sourceDir -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+Remove-Staging
 """
     script_path.write_text(script, encoding="utf-8-sig")
     return script_path
@@ -495,6 +616,7 @@ def install_update(
     copy_config: bool = False,
     relaunch: bool = True,
     launch_detached: bool = True,
+    version: str = "",
 ) -> InstallResult:
     """把已下载更新包安装到指定目录（不同目录直接安装；替换运行中 exe 走自更新脚本）。"""
     pkg = Path(package_path)
@@ -522,6 +644,7 @@ def install_update(
                 target_dir,
                 self_exe,
                 relaunch=relaunch,
+                version=version,
             )
             if launch_detached:
                 launch_self_update_helper(script)
@@ -546,6 +669,7 @@ def install_update(
                 target_dir,
                 target_exe,
                 relaunch=relaunch,
+                version=version,
             )
             if launch_detached:
                 launch_self_update_helper(script)

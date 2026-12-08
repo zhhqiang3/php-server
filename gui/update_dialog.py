@@ -81,6 +81,7 @@ class _UpdateInstallTask(DownloadTask):
             copy_config=self._copy_config,
             relaunch=self._relaunch,
             launch_detached=self._launch_detached,
+            version=self._release.version,
         )
         return str(self.install_result.target_dir)
 
@@ -257,6 +258,22 @@ class UpdateDialog(QDialog):
         if self._task is not None and self._task.isRunning():
             return
         target = self._target_dir()
+        # 多实例预检：MCP 客户端拉起的 --mcp-http 进程也会占用 exe，
+        # 不提示的话替换脚本要干等 5 分钟才放弃，用户完全无感知。
+        others = updater.running_instances_of(target / updater.DEFAULT_EXE_NAME)
+        if others:
+            pids = ", ".join(str(i["pid"]) for i in others)
+            events.publish(
+                "WARN",
+                "updater",
+                f"检测到 {len(others)} 个其它实例占用 exe（PID: {pids}），已取消本次安装",
+            )
+            QMessageBox.warning(
+                self,
+                i18n.tr("update.dialog.fail_title"),
+                i18n.tr("update.dialog.instances_running", n=len(others), pids=pids),
+            )
+            return
         # 记住本次用户选择的安装目录（恢复当前目录则记为空串，跟随 exe 位置）
         saved_dir = str(target) if self._is_custom_dir(target) else ""
         updater.save_update_settings(install_dir=saved_dir, skipped_version="")
@@ -286,10 +303,12 @@ class UpdateDialog(QDialog):
             self.accept()
             return
 
+        # self_replace 只是把新版准备好，真正替换发生在退出后，不能提前报「已安装」
+        mode_text = "已就绪，退出程序后自动替换" if result.mode == "self_replace" else "已安装"
         events.publish(
             "SUCCESS",
             "updater",
-            f"已安装 v{self.release.version} 到 {result.target_dir}",
+            f"v{self.release.version} {mode_text} → {result.target_dir}",
         )
         if result.needs_restart:
             self.needs_app_quit = True
