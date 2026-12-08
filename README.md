@@ -89,6 +89,16 @@ data/www/            默认网站目录
 
 ## 更新记录
 
+### v0.3.4（2026-12-08）
+
+自更新稳定性专项修复（三连修复合一版）：
+
+- **修复中文安装路径下自更新失效**：进程枚举命令前强制 `[Console]::OutputEncoding=UTF8`，解决 PowerShell 5.1 中文系统 GBK 输出被 UTF-8 管道解码成乱码、导致中文目录下检测不到运行实例（同类缺陷同步修复 `cgi_manager._list_php_cgi`，中文目录下 php-cgi 进程也能被正确发现）
+- **修复自更新脚本静默不执行**：`launch_self_update_helper` 去掉 `DETACHED_PROCESS`（实测该标志会让 `powershell -File` 秒退且退出码 0），仅保留 `CREATE_NO_WINDOW`
+- **安装前多实例预检**：存在同路径其它实例（含 MCP 客户端拉起的 `--mcp-http` 进程）时弹窗提示并取消安装；替换脚本等待所有同路径实例退出（并入 5 分钟上限），超时取消
+- **失败对用户可见**：助手脚本把结果写入 `data/updates/update_result.json`（timeout / copy_failed / success），下次启动读取并弹窗提示；等待上限 30s 放宽到 5 分钟，超时/重启失败路径均照常清理暂存目录与脚本；超时提示区分「主窗口未关闭」与「其它实例占用」两种原因
+- 新增 7 项回归测试（共 233 个通过）
+
 ### v0.3.3（2026-12-08）
 
 - 新增**零依赖 MCP Streamable HTTP 模式**（`core/mcp_http.py`）：标准库 `ThreadingHTTPServer`，提供 `POST /mcp`（单条/批量 JSON-RPC 2.0、通知 202、CORS、可选 Bearer Token 鉴权）、`GET /health`、`DELETE /mcp`；支持 `--mcp-http` 命令行启动，也可在设置页一键开关内置 HTTP MCP 服务，供 Dify / n8n / 浏览器插件等非 stdio 软件接入
