@@ -132,14 +132,18 @@ class NginxManager:
             n = int(pid.read_text(encoding="utf-8", errors="replace").strip())
         except (ValueError, OSError):
             return False
-        out = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {n}", "/FI", "IMAGENAME eq nginx.exe", "/NH"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        try:
+            out = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {n}", "/FI", "IMAGENAME eq nginx.exe", "/NH"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
         stdout = out.stdout or ""
         return "nginx.exe" in stdout.lower() and bool(re.search(rf"\b{n}\b", stdout))
 
@@ -154,38 +158,81 @@ class NginxManager:
         self.sites.write_nginx_conf()
         # nginx 在 Windows 上主进程常驻前台，绝不能 subprocess.run 等它退出（会卡死 UI）。
         # 加上 CREATE_NEW_PROCESS_GROUP，防止 MCP 宿主客户端退出时误杀服务进程。
+        # stdout/stderr 写入日志文件而非 PIPE，避免常驻后输出超过 4KB 引发管道死锁。
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0
         )
-        proc = subprocess.Popen(
-            [str(exe), "-p", str(self.prefix), "-c", "conf/nginx.conf"],
-            cwd=str(self.prefix),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=flags,
-        )
+        logs_dir = self.prefix / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        startup_log = logs_dir / "nginx_startup.log"
+        log_pos = startup_log.stat().st_size if startup_log.exists() else 0
+        fh = None
+        out_target = subprocess.DEVNULL
+        try:
+            fh = startup_log.open("ab")
+            out_target = fh
+        except OSError:
+            fh = None
+            out_target = subprocess.DEVNULL
+        try:
+            proc = subprocess.Popen(
+                [str(exe), "-p", str(self.prefix), "-c", "conf/nginx.conf"],
+                cwd=str(self.prefix),
+                stdin=subprocess.DEVNULL,
+                stdout=out_target,
+                stderr=subprocess.STDOUT if fh is not None else subprocess.DEVNULL,
+                creationflags=flags,
+            )
+        finally:
+            if fh is not None:
+                fh.close()
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             if proc.poll() is not None:
-                out, err = proc.communicate()
-                text = ((err or "") + (out or "")).strip()
+                text = _read_log_since(startup_log, log_pos)
                 raise RuntimeError(text or f"nginx 立即退出，退出码 {proc.returncode}")
             if self.running():
                 return
             time.sleep(0.1)
         raise RuntimeError("nginx 启动超时：进程仍在运行但未写出 logs/nginx.pid，请查看 logs/error.log")
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 3.0) -> None:
         exe = self.exe()
         if exe is None or not self.running():
             return
+        pid_file = self.prefix / "logs" / "nginx.pid"
+        pid: int | None = None
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8", errors="replace").strip())
+        except (ValueError, OSError):
+            pid = None
         result = self._run([str(exe), "-p", str(self.prefix), "-s", "stop"], check=False)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self.running():
+                return
+            time.sleep(0.1)
+        # 优雅停止超时时兜底强杀并清理陈旧 pid 文件，避免快速重启时端口未释放
+        if pid is not None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/F", "/T"],
+                    capture_output=True,
+                    timeout=10,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            time.sleep(0.1)
+        if not self.running():
+            try:
+                pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
         if result.returncode != 0:
             raise RuntimeError(_nginx_error(result))
+        raise RuntimeError("nginx 停止超时，进程仍在运行")
 
     def uninstall(self, keep_sites: bool = True) -> None:
         """卸载 Nginx：删除程序目录。运行中会先停止。
@@ -206,13 +253,38 @@ class NginxManager:
         exe = self.exe()
         if exe is None:
             raise FileNotFoundError("未找到 nginx.exe")
+        conf_path = self.prefix / "conf" / "nginx.conf"
+        backup: bytes | None = None
+        if conf_path.exists():
+            try:
+                backup = conf_path.read_bytes()
+            except OSError:
+                backup = None
+
+        def _restore_backup() -> None:
+            if backup is not None:
+                try:
+                    conf_path.write_bytes(backup)
+                except OSError:
+                    pass
+
         self.sites.write_nginx_conf()
+        # 先做 nginx -t 校验，失败则回滚旧配置，避免损坏线上配置
+        check = self._run([str(exe), "-p", str(self.prefix), "-t"], check=False)
+        if check.returncode != 0:
+            _restore_backup()
+            raise RuntimeError(f"nginx 配置校验失败（已回滚）：{_nginx_error(check)}")
         if self.running():
             result = self._run([str(exe), "-p", str(self.prefix), "-s", "reload"], check=False)
             if result.returncode != 0:
+                _restore_backup()
                 raise RuntimeError(_nginx_error(result))
         else:
-            self.start()
+            try:
+                self.start()
+            except Exception:
+                _restore_backup()
+                raise
 
     def test_config(self) -> str:
         exe = self.exe()
@@ -235,6 +307,18 @@ class NginxManager:
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+
+
+def _read_log_since(path: Path, offset: int) -> str:
+    """读取日志文件中 offset 之后的新增内容（启动失败时提取报错）。"""
+    try:
+        if not path.exists():
+            return ""
+        with path.open("rb") as f:
+            f.seek(max(0, offset))
+            return f.read(4096).decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
 
 
 def _nginx_error(result: subprocess.CompletedProcess) -> str:

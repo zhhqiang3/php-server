@@ -49,6 +49,7 @@ class HomePage(QWidget):
         self.nginx_page = nginx_page
         self.hosts_page = hosts_page
         self.log_page = log_page
+        self.watchdog = None
 
         # --- 标题栏：稿面「控制台概览」+ DAEMON ACTIVE + 三个全局操作 ---
         self.header = PageHeader(i18n.tr("home.title"), i18n.tr("home.subtitle"))
@@ -271,6 +272,8 @@ class HomePage(QWidget):
                 nginx.start()
                 events.publish("SUCCESS", "nginx", i18n.tr("site.msg.nginx_started"))
             started = cgi.sync_all()
+            if self.watchdog is not None:
+                self.watchdog.set_desired_running(True, reset=True)
             msg = i18n.tr("home.msg.start_done", n=len(started))
             events.publish("SUCCESS", "home", msg)
             self._status(msg)
@@ -280,24 +283,35 @@ class HomePage(QWidget):
             self._status(msg)
         self.refresh()
 
-    def _restart_all(self) -> None:
-        """稿面「一键重启」：重载 Nginx + 重启全部 FastCGI 后端。"""
+    def restart_services(self) -> tuple[bool, str]:
+        """重载 Nginx + 重启全部 FastCGI 后端；返回 (是否成功, 提示文案)。"""
         nginx, cgi = self.site_page.nginx, self.site_page.cgi
         try:
             if not nginx.installed():
-                events.publish("WARN", "home", i18n.tr("home.msg.nginx_missing_restart"))
-                self._status(i18n.tr("home.msg.nginx_missing_restart"))
-                return
+                msg = i18n.tr("home.msg.nginx_missing_restart")
+                events.publish("WARN", "home", msg)
+                self._status(msg)
+                self.refresh()
+                return False, msg
             nginx.reload()
             started = cgi.restart_all()
+            if self.watchdog is not None:
+                self.watchdog.set_desired_running(True, reset=True)
             msg = i18n.tr("home.msg.restart_done", n=len(started))
             events.publish("SUCCESS", "home", msg)
             self._status(msg)
+            self.refresh()
+            return True, msg
         except Exception as exc:  # noqa: BLE001
             msg = i18n.tr("home.msg.restart_fail", err=exc)
             events.publish("ERROR", "home", msg)
             self._status(msg)
-        self.refresh()
+            self.refresh()
+            return False, msg
+
+    def _restart_all(self) -> None:
+        """稿面「一键重启」：重载 Nginx + 重启全部 FastCGI 后端。"""
+        self.restart_services()
 
     def _do_refresh(self) -> None:
         events.publish("INFO", "home", i18n.tr("home.refresh_tip"))

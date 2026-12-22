@@ -69,6 +69,12 @@ ZH_CN: dict[str, str] = {
     "status.update_downloading": "正在下载更新 v{version}…",
     "status.update_ready": "新版本 v{version} 已就绪（点击安装）",
     "status.update_tip": "点击查看更新并选择安装目录",
+    # ---------- 系统托盘 ----------
+    "tray.app_name": "岚栈 LanStack",
+    "tray.open": "打开界面",
+    "tray.restart_services": "重启服务",
+    "tray.quit": "退出",
+    "tray.hint_minimized": "已最小化到系统托盘，点击图标可重新打开界面",
     # ---------- 主题 ----------
     "theme.跟随系统": "跟随系统",
     "theme.深色": "深色",
@@ -478,8 +484,10 @@ ZH_CN: dict[str, str] = {
     "settings.root.open": "打开目录",
     "settings.config.title": "配置文件",
     "settings.config.desc": "主题、字号、语言与站点映射均记录在此文件",
+    "settings.tray.title": "最小化到托盘",
+    "settings.tray.desc": "最小化或关闭窗口时收起到右下角系统托盘，服务继续在后台运行；右键托盘图标可打开界面、重启服务或退出",
     "settings.quit.title": "退出应用",
-    "settings.quit.desc": "关闭岚栈 LanStack 主窗口",
+    "settings.quit.desc": "彻底退出岚栈 LanStack（停止托盘图标并关闭主窗口）",
     "settings.quit.btn": "退出",
     "settings.mcp.title": "MCP 集成",
     "settings.mcp.desc": "把本工具注册为 MCP Server 后，Claude Code / Cursor / VS Code / Codex / Dify 等外部软件即可直接管理站点、PHP 版本、php.ini、扩展与 Nginx（与 GUI 共用同一份配置和数据）。",
@@ -566,4 +574,6 @@ ZH_CN: dict[str, str] = {
     "update.prompt.ready_body": "LanStack v{version} 已自动下载完成。\n是否立即选择安装目录并更新？",
     "update.prompt.found_title": "发现新版本",
     "update.prompt.found_body": "检测到 LanStack 新版本 v{version}（当前 v{current}）。\n是否立即查看更新并安装？",
+    "update.event.found": "发现新版本 v{version}（当前 v{current}），点击状态栏提示可查看并安装",
+    "update.event.ready": "新版本 v{version} 已下载完成，点击状态栏提示可安装",
 }

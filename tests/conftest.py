@@ -71,6 +71,7 @@ def sandbox(tmp_path, monkeypatch):
     import gui.settings_page as gui_settings
     import gui.site_dialog as gui_site_dialog
     import gui.site_page as gui_site
+    import gui.tray as gui_tray
     import gui.update_dialog as gui_update_dialog
     import gui.widgets as gui_widgets
 
@@ -85,6 +86,7 @@ def sandbox(tmp_path, monkeypatch):
         gui_log,
         gui_settings,
         gui_appearance,
+        gui_tray,
         gui_update_dialog,
         gui_widgets,
     ]

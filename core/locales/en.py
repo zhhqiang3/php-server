@@ -69,6 +69,12 @@ EN: dict[str, str] = {
     "status.update_downloading": "Downloading v{version}…",
     "status.update_ready": "Update v{version} ready (click to install)",
     "status.update_tip": "Click to inspect update and choose install directory",
+    # ---------- System tray ----------
+    "tray.app_name": "LanStack",
+    "tray.open": "Open Window",
+    "tray.restart_services": "Restart Services",
+    "tray.quit": "Quit",
+    "tray.hint_minimized": "Minimized to the system tray. Click the tray icon to reopen.",
     # ---------- Themes ----------
     "theme.跟随系统": "System",
     "theme.深色": "Dark",
@@ -478,8 +484,10 @@ EN: dict[str, str] = {
     "settings.root.open": "Open Folder",
     "settings.config.title": "Config File",
     "settings.config.desc": "Stores theme, font size, language and service configuration",
+    "settings.tray.title": "Minimize to Tray",
+    "settings.tray.desc": "Minimize or close the window to the system tray at the bottom-right; services keep running. Right-click the tray icon to open the window, restart services or quit.",
     "settings.quit.title": "Quit Application",
-    "settings.quit.desc": "Close the LanStack main window",
+    "settings.quit.desc": "Exit LanStack completely (removes the tray icon and closes the main window)",
     "settings.quit.btn": "Quit",
     "settings.mcp.title": "MCP Integration",
     "settings.mcp.desc": "Register LanStack as an MCP Server so Claude Code, Cursor, VS Code, Codex, Dify and other apps can manage sites, PHP versions, php.ini, extensions and Nginx directly.",
@@ -566,4 +574,6 @@ EN: dict[str, str] = {
     "update.prompt.ready_body": "LanStack v{version} has finished downloading.\nChoose an install directory and install now?",
     "update.prompt.found_title": "Update Available",
     "update.prompt.found_body": "LanStack v{version} is available (current: v{current}).\nOpen the update dialog to review and install?",
+    "update.event.found": "Update v{version} available (current: v{current}); click the status bar notice to review and install",
+    "update.event.ready": "Update v{version} downloaded; click the status bar notice to install",
 }

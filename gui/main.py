@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 if not getattr(sys, "frozen", False):  # 打包后的 exe 不需要 sys.path 处理
@@ -25,15 +26,14 @@ if __name__ == "__main__" and "--mcp-http" in sys.argv:
     serve_http(_h, _p, token=_tok)
     sys.exit(0)
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QAction
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMenu,
-    QMessageBox,
     QPushButton,
     QStatusBar,
     QTabWidget,
@@ -42,7 +42,9 @@ from PyQt6.QtWidgets import (
 )
 
 from core import events, i18n, updater
+from core.service_watchdog import ServiceWatchdog
 from core.version import APP_VERSION
+from gui import tray as tray_prefs
 from gui.appearance import apply_appearance
 from gui.hosts_page import HostsPage
 from gui.home_page import HomePage
@@ -52,15 +54,23 @@ from gui.nginx_page import NginxPage
 from gui.php_page import PhpPage
 from gui.settings_page import SettingsPage
 from gui.site_page import SitePage
+from gui.tray import TrayIcon
 from gui.ui import dot, restyle
 
 
 class MainWindow(QMainWindow):
+    _watchdog_events = pyqtSignal(object)
+    _tray_restart_done = pyqtSignal(bool, str)
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("岚栈 LanStack — Windows PHP / Nginx 管理器")
         self.resize(1080, 720)
+        self._app_icon = QIcon()
         self._set_app_icon()
+        self._quitting = False
+        self._tray_hint_shown = False
+        self._tray: TrayIcon | None = None
 
         self.php_page = PhpPage()
         self.site_page = SitePage(self.php_page.mgr)
@@ -88,7 +98,8 @@ class MainWindow(QMainWindow):
         # php.ini 页不直接显示，从 PHP 列表点「查看配置」进入
         tabs.setTabVisible(self._index_of(tabs, self.ini_page), False)
         tabs.currentChanged.connect(self._on_tab)
-        self.settings_page.quit_requested.connect(self.close)
+        # 设置页「退出」是真退出（绕过关闭最小化到托盘）
+        self.settings_page.quit_requested.connect(self.quit_app)
         self.settings_page.imported.connect(self._on_imported)
         self.settings_page.language_changed.connect(self._apply_language)
         self._apply_language(i18n.current_language())
@@ -149,9 +160,23 @@ class MainWindow(QMainWindow):
         self._startup_update_timer.setSingleShot(True)
         self._startup_update_timer.setInterval(800)
         self._startup_update_timer.timeout.connect(self._on_startup_update_timer)
+        self._setup_tray()
+
+        # 服务守护（Watchdog）：后台每 4s 巡检期望运行的服务，崩溃后指数退避自动拉起
+        self.watchdog = ServiceWatchdog(self.site_page.nginx, self.site_page.cgi)
+        self.home_page.watchdog = self.watchdog
+        self.nginx_page.watchdog = self.watchdog
+        self._watchdog_busy = False
+        self._tray_restart_busy = False
+        self._watchdog_events.connect(self._on_watchdog_events)
+        self._tray_restart_done.connect(self._on_tray_restart_done)
+        self._watchdog_timer = QTimer(self)
+        self._watchdog_timer.setInterval(4000)
+        self._watchdog_timer.timeout.connect(self._run_watchdog_tick)
+        self._watchdog_timer.start()
 
     def _on_startup_update_timer(self) -> None:
-        # 先处理上次自更新的遗留结果（失败要弹窗），再做常规检查更新
+        # 先处理上次自更新的遗留结果（失败走状态栏/托盘提示，不弹窗），再做常规检查更新
         self._report_pending_update_result()
         self._maybe_check_updates_on_startup()
 
@@ -207,15 +232,128 @@ class MainWindow(QMainWindow):
                 break
 
     def _set_app_icon(self) -> None:
-        """窗口与任务栏图标：打包用资源内 icon，源码运行用 assets/icon.ico。"""
-        from PyQt6.QtGui import QIcon
-
+        """窗口、任务栏与托盘图标：打包用资源内 icon，源码运行用 assets/icon.ico。"""
         if getattr(sys, "frozen", False):
             icon_path = Path(sys._MEIPASS) / "icon.ico"
         else:
             icon_path = ROOT / "assets" / "icon.ico"
         if icon_path.exists():
-            self.setWindowIcon(QIcon(str(icon_path)))
+            self._app_icon = QIcon(str(icon_path))
+            self.setWindowIcon(self._app_icon)
+
+    # ---------- 系统托盘 ----------
+
+    def _setup_tray(self) -> None:
+        """创建右下角托盘图标：左键/双击打开界面，右键菜单打开界面、重启服务、退出。"""
+        if not TrayIcon.is_available():
+            return
+        tray = TrayIcon(self._app_icon, self)
+        tray.open_requested.connect(self._show_from_tray)
+        tray.restart_requested.connect(self._restart_services_from_tray)
+        tray.quit_requested.connect(self.quit_app)
+        tray.message_clicked.connect(self._show_from_tray)
+        tray.show()
+        self._tray = tray
+
+    def _should_minimize_to_tray(self) -> bool:
+        return (
+            not self._quitting
+            and self._tray is not None
+            and self._tray.isVisible()
+            and tray_prefs.minimize_to_tray_enabled()
+        )
+
+    def _show_from_tray(self) -> None:
+        """从托盘恢复主窗口并置前。"""
+        state = self.windowState()
+        state &= ~Qt.WindowState.WindowMinimized
+        state |= Qt.WindowState.WindowActive
+        self.setWindowState(state)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _hide_to_tray(self, *, notify: bool = False) -> None:
+        """隐藏主窗口到托盘（进程与本地服务继续运行）。"""
+        if self._quitting:
+            return
+        self.hide()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        if notify and self._tray is not None and not self._tray_hint_shown:
+            self._tray_hint_shown = True
+            self._tray.show_message(
+                i18n.tr("tray.app_name"),
+                i18n.tr("tray.hint_minimized"),
+            )
+
+    def _hide_minimized_to_tray(self) -> None:
+        # 延迟到事件循环下一拍：等系统最小化动画结束再隐藏，避免闪一下
+        if self._should_minimize_to_tray() and self.isMinimized():
+            self._hide_to_tray(notify=True)
+
+    def _run_watchdog_tick(self) -> None:
+        if self._quitting or self._watchdog_busy or not self.watchdog.desired_running:
+            return
+        self._watchdog_busy = True
+
+        def _work() -> None:
+            try:
+                evts = self.watchdog.check_once()
+                if evts:
+                    self._watchdog_events.emit(evts)
+            finally:
+                self._watchdog_busy = False
+
+        threading.Thread(target=_work, name="lanstack-watchdog", daemon=True).start()
+
+    def _on_watchdog_events(self, evts) -> None:
+        for ev in evts:
+            events.publish(ev.level, "watchdog", ev.message)
+            if ev.tripped and self._tray is not None:
+                self._tray.show_message(i18n.tr("tray.app_name"), ev.message, 8000)
+        self._sync()
+        self.home_page.refresh()
+
+    def _restart_services_from_tray(self) -> None:
+        """托盘右键「重启服务」：后台线程执行重载 Nginx + 重启 php-cgi，不阻塞托盘菜单。"""
+        if self._tray_restart_busy:
+            return
+        self._tray_restart_busy = True
+        nginx, cgi = self.site_page.nginx, self.site_page.cgi
+
+        def _work() -> None:
+            try:
+                if not nginx.installed():
+                    msg = i18n.tr("home.msg.nginx_missing_restart")
+                    self._tray_restart_done.emit(False, msg)
+                    return
+                nginx.reload()
+                started = cgi.restart_all()
+                self.watchdog.set_desired_running(True, reset=True)
+                msg = i18n.tr("home.msg.restart_done", n=len(started))
+                self._tray_restart_done.emit(True, msg)
+            except Exception as exc:  # noqa: BLE001
+                msg = i18n.tr("home.msg.restart_fail", err=exc)
+                self._tray_restart_done.emit(False, msg)
+
+        threading.Thread(target=_work, name="lanstack-tray-restart", daemon=True).start()
+
+    def _on_tray_restart_done(self, ok: bool, msg: str) -> None:
+        self._tray_restart_busy = False
+        events.publish("SUCCESS" if ok else "ERROR", "home", msg)
+        self.statusBar().showMessage(msg, 6000)
+        self.home_page.refresh()
+        self._sync()
+        if self._tray is not None:
+            self._tray.show_message(i18n.tr("tray.app_name"), msg)
+
+    def quit_app(self) -> None:
+        """真正退出应用（设置页「退出」与托盘菜单「退出」共用）。"""
+        self._quitting = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def _set_theme(self, name: str) -> None:
         self.settings_page.set_theme(name)
@@ -249,6 +387,8 @@ class MainWindow(QMainWindow):
             if hasattr(self, "_sb_update"):
                 self._sb_update.setToolTip(i18n.tr("status.update_tip", lang))
                 self._on_update_state(*self._update_sb_state, lang=lang)
+            if self._tray is not None:
+                self._tray.retranslate(lang)
             self._sync()
 
     def _on_imported(self) -> None:
@@ -327,7 +467,7 @@ class MainWindow(QMainWindow):
             self.settings_page.check_updates(background=True)
 
     def _report_pending_update_result(self) -> None:
-        """启动时读取上次自更新助手的执行结果：失败弹窗告知，成功只记事件。"""
+        """启动时读取上次自更新助手的执行结果：失败只用状态栏 / 托盘气泡提示，不弹模态框。"""
         result = updater.take_last_update_result()
         if not result:
             return
@@ -342,7 +482,11 @@ class MainWindow(QMainWindow):
             body = i18n.tr("update.result.timeout_body", version=version, detail=detail)
         else:
             body = i18n.tr("update.result.failed_body", version=version, detail=detail)
-        QMessageBox.warning(self, i18n.tr("update.result.failed_title"), body)
+        title = i18n.tr("update.result.failed_title")
+        # 启动阶段不弹模态对话框打断用户：状态栏短暂提示 + 托盘气泡（托盘不可用时仅状态栏）
+        self.statusBar().showMessage(f"{title}：{body}".replace("\n", " "), 12000)
+        if self._tray is not None:
+            self._tray.show_message(title, body, 8000)
 
     def _on_update_state(self, state: str, version: str, *, lang: str | None = None) -> None:
         self._update_sb_state = (state, version)
@@ -360,26 +504,20 @@ class MainWindow(QMainWindow):
             self._sb_update.setVisible(False)
 
     def _on_startup_update_found(self, release) -> None:
-        ans = QMessageBox.question(
-            self,
-            i18n.tr("update.prompt.found_title"),
-            i18n.tr(
-                "update.prompt.found_body",
-                version=release.version,
-                current=APP_VERSION,
-            ),
+        """启动检查发现新版本：不弹模态框，状态栏提示按钮已可见，用户想更新时再点击。"""
+        events.publish(
+            "INFO",
+            "updater",
+            i18n.tr("update.event.found", version=release.version, current=APP_VERSION),
         )
-        if ans == QMessageBox.StandardButton.Yes:
-            self.settings_page.open_update_dialog()
 
     def _on_startup_update_downloaded(self, release) -> None:
-        ans = QMessageBox.question(
-            self,
-            i18n.tr("update.prompt.ready_title"),
-            i18n.tr("update.prompt.ready_body", version=release.version),
+        """启动阶段自动下载完成：同样不弹模态框，只在状态栏 / 事件流提示。"""
+        events.publish(
+            "SUCCESS",
+            "updater",
+            i18n.tr("update.event.ready", version=release.version),
         )
-        if ans == QMessageBox.StandardButton.Yes:
-            self.settings_page.open_update_dialog()
 
     def showEvent(self, event) -> None:  # noqa: N802 — Qt 命名
         super().showEvent(event)
@@ -387,10 +525,33 @@ class MainWindow(QMainWindow):
             self._startup_update_scheduled = True
             self._startup_update_timer.start()
 
+    def changeEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        # 点最小化按钮时收起到右下角托盘（设置页「最小化到托盘」开启且托盘可用）
+        if (
+            event.type() == QEvent.Type.WindowStateChange
+            and self.isMinimized()
+            and self._should_minimize_to_tray()
+        ):
+            QTimer.singleShot(0, self._hide_minimized_to_tray)
+        super().changeEvent(event)
+
     def closeEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        if self._should_minimize_to_tray():
+            # 关闭窗口 = 收起到托盘继续跑服务；真正退出走设置页「退出」或托盘菜单「退出」
+            event.ignore()
+            self._hide_to_tray(notify=True)
+            return
+        self._quitting = True
         self._startup_update_timer.stop()
+        self._watchdog_timer.stop()
+        self._status_timer.stop()
         self.settings_page.shutdown_workers()
+        if self._tray is not None:
+            self._tray.hide()
         super().closeEvent(event)
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
 
 def main() -> None:
@@ -413,6 +574,7 @@ def main() -> None:
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("zhhqiang3.lanstack")
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     apply_appearance(app)
     win = MainWindow()
     win.show()

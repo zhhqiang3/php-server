@@ -722,7 +722,7 @@ def test_list_processes_by_name_forces_utf8_and_parses_chinese_paths(sandbox, mo
 
 
 def test_main_window_reports_pending_update_result(qapp, sandbox, monkeypatch):
-    """启动时读取上次自更新结果：失败弹窗提示且不受「启动检查」开关影响。"""
+    """启动时读取上次自更新结果：失败仅用状态栏/托盘提示，不再弹模态弹窗。"""
     pytest.importorskip("PyQt6")
     from PyQt6.QtWidgets import QMessageBox
 
@@ -738,18 +738,20 @@ def test_main_window_reports_pending_update_result(qapp, sandbox, monkeypatch):
         "take_last_update_result",
         lambda: {"status": "copy_failed", "version": "0.3.4", "detail": "boom"},
     )
-    shown: list[str] = []
+    warned: list = []
     monkeypatch.setattr(
         QMessageBox,
         "warning",
-        lambda *_a, **_kw: shown.append(_a[2]) or QMessageBox.StandardButton.Ok,
+        lambda *_a, **_kw: warned.append(_a) or QMessageBox.StandardButton.Ok,
     )
     updater.save_update_settings(check_on_startup=False)
 
     win = MainWindow()
     win._on_startup_update_timer()
+    message = win.statusBar().currentMessage()
+    win._quitting = True
     win.close()
 
-    assert len(shown) == 1
-    assert "0.3.4" in shown[0] and "boom" in shown[0]
+    assert warned == []
+    assert "0.3.4" in message and "boom" in message
 

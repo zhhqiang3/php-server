@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 from core import backup_manager, events, i18n, mcp_http, paths, updater
 from core.version import APP_VERSION
 from gui import appearance
+from gui import tray as tray_prefs
 from gui.ui import (
     PageHeader,
     Switch,
@@ -325,6 +326,15 @@ class SettingsPage(QWidget):
         )
         ctrl_layout.addWidget(cfg_box)
 
+        self.tray_switch = Switch()
+        self.tray_switch.toggled.connect(self._on_tray_toggled)
+        tray_box, self._tray_title, self._tray_desc = _setting_row(
+            i18n.tr("settings.tray.title"),
+            i18n.tr("settings.tray.desc"),
+            self.tray_switch,
+        )
+        ctrl_layout.addWidget(tray_box)
+
         self.quit_btn = danger(i18n.tr("settings.quit.btn"))
         self.quit_btn.clicked.connect(lambda _checked=False: self.quit_requested.emit())
         quit_box, self._quit_title, self._quit_desc = _setting_row(
@@ -540,6 +550,10 @@ class SettingsPage(QWidget):
             btn.setProperty("role", "primary" if code == lang_code else "")
             restyle(btn)
 
+        self.tray_switch.blockSignals(True)
+        self.tray_switch.setChecked(tray_prefs.minimize_to_tray_enabled())
+        self.tray_switch.blockSignals(False)
+
         upd = updater.load_update_settings()
         self.startup_check_switch.blockSignals(True)
         self.startup_check_switch.setChecked(upd.check_on_startup)
@@ -601,6 +615,9 @@ class SettingsPage(QWidget):
         self._ctrl_card_title.setText(t("settings.card.app"))
         self._cfg_title.setText(t("settings.config.title"))
         self._cfg_desc.setText(t("settings.config.desc"))
+        self._tray_title.setText(t("settings.tray.title"))
+        self._tray_desc.setText(t("settings.tray.desc"))
+        self.tray_switch.retranslate()
         self._quit_title.setText(t("settings.quit.title"))
         self._quit_desc.setText(t("settings.quit.desc"))
         self.quit_btn.setText(t("settings.quit.btn"))
@@ -987,6 +1004,10 @@ class SettingsPage(QWidget):
     def _on_startup_check_toggled(self, checked: bool) -> None:
         updater.save_update_settings(check_on_startup=checked)
         self._status(i18n.tr("settings.update.saved"))
+
+    def _on_tray_toggled(self, checked: bool) -> None:
+        tray_prefs.save_minimize_to_tray(checked)
+        self._status(i18n.tr("common.saved"))
 
     def _on_auto_download_toggled(self, checked: bool) -> None:
         updater.save_update_settings(auto_download=checked)

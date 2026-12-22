@@ -555,9 +555,12 @@ class NginxPage(QWidget):
 
     def toggle_run(self) -> None:
         """按当前状态启动或停止。"""
+        watchdog = getattr(self, "watchdog", None)
         if self.mgr.running():
             try:
                 self.mgr.stop()
+                if watchdog is not None:
+                    watchdog.set_desired_running(False)
                 events.publish("SYSTEM", "nginx", i18n.tr("site.msg.nginx_stopped"))
             except Exception as exc:  # noqa: BLE001
                 events.publish("ERROR", "nginx", f"停止失败：{exc}")
@@ -565,6 +568,8 @@ class NginxPage(QWidget):
         else:
             try:
                 self.mgr.start()
+                if watchdog is not None:
+                    watchdog.set_desired_running(True, reset=True)
                 events.publish("SUCCESS", "nginx", i18n.tr("site.msg.nginx_started"))
             except Exception as exc:  # noqa: BLE001
                 self._append(str(exc))

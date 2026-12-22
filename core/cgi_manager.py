@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from core.php_manager import PHPManager
@@ -13,6 +16,29 @@ from core.site_manager import SiteManager, cgi_port_for
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 _DETACHED_FLAGS = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+_DEFAULT_FCGI_MAX_REQUESTS = "0"
+
+
+def port_listening(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -> bool:
+    """探测指定本地 TCP 端口是否已接受连接。"""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _tail_text(path: Path, max_bytes: int = 1024) -> str:
+    """读取日志文件末尾一小段，用于启动失败时给出原因。"""
+    try:
+        if not path.exists():
+            return ""
+        data = path.read_bytes()
+        if len(data) > max_bytes:
+            data = data[-max_bytes:]
+        return data.decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
 
 
 class CgiManager:
@@ -30,9 +56,20 @@ class CgiManager:
         # key 是监听端口，value 是 (版本目录名, Popen)
         self._procs: dict[int, tuple[str, subprocess.Popen]] = {}
 
+    def log_path(self, version: str, port: int) -> Path:
+        """php-cgi 的 stderr 日志路径（放在 data/logs 下，便于崩溃排查）。"""
+        logs_dir = self.php.versions_dir.parent / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        safe_ver = re.sub(r"[^0-9A-Za-z._-]", "_", version)
+        return logs_dir / f"php-cgi-{safe_ver}-{port}.log"
+
     def alive(self, port: int) -> bool:
         entry = self._procs.get(port)
         return entry is not None and entry[1].poll() is None
+
+    def is_healthy(self, port: int) -> bool:
+        """端口健康：本实例跟踪的进程存活，或端口正在真实监听。"""
+        return self.alive(port) or port_listening(port)
 
     def start_site(self, site: dict) -> tuple[str, int]:
         version = site.get("php") or self.php.active()
@@ -43,23 +80,81 @@ class CgiManager:
             raise FileNotFoundError(f"未找到 PHP {version} 的 php-cgi.exe")
         return cgi.parent.name, self.start(cgi.parent.name, cgi_port_for(site, self.php), cgi)
 
-    def start(self, version: str, port: int, exe: Path | None = None) -> int:
+    def _wait_for_ready(
+        self,
+        proc: subprocess.Popen,
+        version: str,
+        port: int,
+        log_file: Path | None,
+        timeout: float = 2.0,
+    ) -> None:
+        """短轮询确认 php-cgi 未秒退且已开始监听目标端口。"""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                detail = _tail_text(log_file) if log_file is not None else ""
+                hint = f"：{detail}" if detail else ""
+                raise RuntimeError(f"php-cgi {version} (:{port}) 启动后立即退出（退出码 {rc}）{hint}")
+            if port_listening(port, timeout=0.15):
+                return
+            time.sleep(0.05)
+        rc = proc.poll()
+        if rc is not None:
+            detail = _tail_text(log_file) if log_file is not None else ""
+            hint = f"：{detail}" if detail else ""
+            raise RuntimeError(f"php-cgi {version} (:{port}) 启动后退出（退出码 {rc}）{hint}")
+        # 仍在运行但端口尚未就绪时抛错，避免假启动
+        raise RuntimeError(f"php-cgi {version} (:{port}) 启动超时：端口未在 {timeout:.1f}s 内监听")
+
+    def start(
+        self,
+        version: str,
+        port: int,
+        exe: Path | None = None,
+        *,
+        verify: bool = True,
+        timeout: float = 2.0,
+    ) -> int:
         exe = exe or self.php.cgi_exe(version)
         if exe is None:
             raise FileNotFoundError(f"未找到 PHP {version} 的 php-cgi.exe")
         entry = self._procs.get(port)
-        if entry is not None and entry[1].poll() is None:
-            if entry[0] == version:
-                return port  # 同版本同端口，直接复用
-            self.stop(port)  # 换了版本：先停旧进程，避免它继续占着端口
-        proc = subprocess.Popen(
-            [str(exe), "-b", f"127.0.0.1:{port}"],
-            cwd=str(exe.parent),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=_DETACHED_FLAGS,
-        )
+        if entry is not None:
+            if entry[1].poll() is None:
+                if entry[0] == version:
+                    return port  # 同版本同端口，直接复用
+                self.stop(port)  # 换了版本：先停旧进程，避免它继续占着端口
+            else:
+                self._procs.pop(port, None)
+        env = os.environ.copy()
+        # Windows php-cgi 默认处理一定请求数（通常 500）后会自动退出，设为 0 禁用自退
+        env.setdefault("PHP_FCGI_MAX_REQUESTS", _DEFAULT_FCGI_MAX_REQUESTS)
+        log_file: Path | None = None
+        stderr_target = subprocess.DEVNULL
+        fh = None
+        try:
+            log_file = self.log_path(version, port)
+            fh = log_file.open("ab")
+            stderr_target = fh
+        except OSError:
+            fh = None
+            stderr_target = subprocess.DEVNULL
+        try:
+            proc = subprocess.Popen(
+                [str(exe), "-b", f"127.0.0.1:{port}"],
+                cwd=str(exe.parent),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_target,
+                creationflags=_DETACHED_FLAGS,
+            )
+        finally:
+            if fh is not None:
+                fh.close()
+        if verify:
+            self._wait_for_ready(proc, version, port, log_file, timeout=timeout)
         self._procs[port] = (version, proc)
         return port
 
@@ -115,15 +210,45 @@ class CgiManager:
         return started
 
     def restart_all(self) -> list[tuple[str, int]]:
-        """全部停掉再按当前站点配置重新拉起，返回 [(版本, 端口)]。"""
+        """全部停掉再按当前站点配置重新拉起（按端口去重），返回 [(版本, 端口)]。"""
         # 旧实例 / GUI 重启后遗留的孤儿进程不在这张表里，不先清掉就会
         # 在同一个端口上越堆越多（截图里 9804 有 3 个 php-cgi 就是这个原因）。
         self.cleanup_stale()
         self.stop_all()
         started: list[tuple[str, int]] = []
+        seen_ports: set[int] = set()
         for site in self.sites.list_sites():
+            port = cgi_port_for(site, self.php)
+            if port in seen_ports:
+                continue
+            seen_ports.add(port)
             started.append(self.start_site(site))
         return started
+
+    def cleanup_port(self, port: int) -> list[int]:
+        """清理占用了指定端口的、属于本工具 versions_dir 的孤儿 php-cgi 进程。"""
+        versions_root = str(self.php.versions_dir.resolve()).replace("/", "\\").lower().rstrip("\\") + "\\"
+        tracked = {proc.pid for _, proc in self._procs.values() if proc.poll() is None}
+        killed: list[int] = []
+        for pid, cmdline in _list_php_cgi():
+            if pid in tracked:
+                continue
+            parsed = _parse_php_cgi_cmdline(cmdline, versions_root)
+            if parsed is None or parsed[1] != port:
+                continue
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/F"],
+                    capture_output=True,
+                    timeout=10,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                killed.append(pid)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+        if killed:
+            _wait_processes_gone(killed)
+        return killed
 
     def running_ports(self) -> list[tuple[str, int]]:
         return [(v, p) for p, (v, proc) in self._procs.items() if proc.poll() is None]

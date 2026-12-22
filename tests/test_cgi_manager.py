@@ -40,6 +40,7 @@ def mgr(sandbox, fake_php, monkeypatch):
 
     FakePopen.instances = []
     monkeypatch.setattr(cm.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(cm.CgiManager, "_wait_for_ready", lambda self, *a, **kw: None)
     obj = cm.CgiManager()
     obj._fake = FakePopen
     return obj
@@ -145,3 +146,25 @@ def test_alive_reflects_process_state(mgr, sandbox):
     assert mgr.alive(port) is True
     FakePopen.instances[0].returncode = 1
     assert mgr.alive(port) is False
+
+
+def test_start_sets_max_requests_zero_and_log_stderr(mgr, sandbox):
+    from core.site_manager import SiteManager
+
+    sites = SiteManager()
+    site = sites.add("s1", "a.local", 8080, str(sandbox / "w1"), "8.3.36")
+    mgr.start_site(site)
+    proc = FakePopen.instances[0]
+    assert proc.kwargs["env"]["PHP_FCGI_MAX_REQUESTS"] == "0"
+    assert proc.kwargs["stderr"] != mgr._fake and proc.kwargs["stderr"] != -3  # not DEVNULL
+
+
+def test_restart_all_deduplicates_same_port(mgr, sandbox):
+    from core.site_manager import SiteManager
+
+    sites = SiteManager()
+    sites.add("s1", "a.local", 8080, str(sandbox / "w1"), "8.3.36")
+    sites.add("s2", "b.local", 8081, str(sandbox / "w2"), "8.3.36")
+    started = mgr.restart_all()
+    assert started == [("8.3.36", 9803)]
+    assert len(FakePopen.instances) == 1
