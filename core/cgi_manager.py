@@ -8,8 +8,12 @@ import socket
 import subprocess
 import sys
 import time
+from copy import deepcopy
 from pathlib import Path
 
+from core import events
+from core import php_manager as php_mod
+from core.paths import load_config, save_config
 from core.php_manager import PHPManager
 from core.site_manager import SiteManager, cgi_port_for
 
@@ -184,12 +188,146 @@ class CgiManager:
             self.stop(port)
         return ports
 
+    # ---------- 改端口：配置与服务的原子切换 ----------
+
+    def _snapshot_sites(self) -> dict[str, tuple[str | None, str | None]]:
+        """备份所有站点的 site.json / site.conf 文本，供换端口失败时回滚。"""
+        snap: dict[str, tuple[str | None, str | None]] = {}
+        for site in self.sites.list_sites():
+            name = site["name"]
+            meta = self.sites.sites_dir / name / "site.json"
+            conf = self.sites.conf_path(name)
+            snap[name] = (
+                meta.read_text(encoding="utf-8", errors="replace") if meta.exists() else None,
+                conf.read_text(encoding="utf-8", errors="replace") if conf.exists() else None,
+            )
+        return snap
+
+    def _restore_sites(self, snap: dict[str, tuple[str | None, str | None]]) -> None:
+        for name, (meta, conf) in snap.items():
+            meta_path = self.sites.sites_dir / name / "site.json"
+            conf_path = self.sites.conf_path(name)
+            for path, text in ((meta_path, meta), (conf_path, conf)):
+                if text is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    with path.open("w", encoding="utf-8", newline="") as f:
+                        f.write(text)
+
+    def change_port(
+        self,
+        version: str,
+        port: int | None = None,
+        *,
+        nginx=None,
+        reload: bool = True,
+        restart: bool = True,
+    ) -> dict:
+        """改某个 PHP 版本的 FastCGI 端口，并同步所有相关配置与服务。
+
+        顺序：校验新端口 → 写 config.yaml → 改 site.json / site.conf 的 fastcgi_pass
+        → 停旧端口 php-cgi（含孤儿）→ 重载 Nginx → 按新端口拉起 php-cgi。
+        任一步失败都回滚 config.yaml 与站点片段，避免留下半套不生效的配置。
+        port=None 时自动挑一个真实可绑定的端口（自动避开 Windows 排除段）。
+        """
+        from core.nginx_manager import NginxManager
+
+        key = self.php.version_key(version)
+        if not key:
+            raise ValueError("未指定 PHP 版本")
+        old_port = self.php.cgi_port(key)
+        cfg_before = deepcopy(load_config())
+        site_snapshot = self._snapshot_sites()
+        # 必须在写 config.yaml 之前算出绑定在旧端口上的站点：写完后
+        # cgi_port_for() 会解析到新端口，就再也分辨不出哪些片段该改。
+        bound_sites = [
+            s["name"]
+            for s in self.sites.list_sites()
+            if self.php.version_key(s.get("php") or self.php.active() or "") == key
+            and cgi_port_for(s, self.php) == old_port
+        ]
+        sites: list[str] = []
+        reloaded = False
+        restarted: list[tuple[str, int]] = []
+        try:
+            new_port = (
+                self.php.reassign_cgi_port(key, exclude_ports={old_port})
+                if port is None
+                else self.php.set_cgi_port(key, port)
+            )
+            if new_port == old_port:
+                return {
+                    "version": key, "old_port": old_port, "new_port": new_port,
+                    "sites": sites, "reloaded": reloaded, "restarted": restarted,
+                }
+            sites = self.sites.rebind_fastcgi_port(old_port, new_port, key, names=bound_sites)
+            # 旧端口上的进程（含 GUI 重启后的孤儿）必须先停，否则新端口起来了
+            # 站点仍可能通过旧 fastcgi_pass 打到残留进程
+            self.stop(old_port)
+            self.cleanup_port(old_port)
+            if reload:
+                mgr = nginx or NginxManager()
+                if mgr.installed():
+                    if mgr.running():
+                        mgr.reload()  # 内部会重写主配置 + nginx -t + reload
+                        reloaded = True
+                    else:
+                        self.sites.write_nginx_conf()
+            if restart:
+                restarted = self.sync_all()
+        except Exception as exc:  # noqa: BLE001
+            save_config(cfg_before)
+            self._restore_sites(site_snapshot)
+            events.publish("ERROR", "php", f"PHP {key} 端口改为 {port or '自动'} 失败，已回滚配置：{exc}")
+            raise
+        msg = (
+            f"PHP {key} 的 FastCGI 端口 {old_port} → {new_port}；"
+            f"同步 {len(sites)} 个站点配置" + ("，已重载 Nginx" if reloaded else "")
+        )
+        events.publish("SUCCESS", "php", msg)
+        return {
+            "version": key,
+            "old_port": old_port,
+            "new_port": new_port,
+            "sites": sites,
+            "reloaded": reloaded,
+            "restarted": restarted,
+        }
+
+    def heal_excluded_ports(self) -> list[dict]:
+        """启动前自检：登记端口落进 Windows 排除段且没人监听时，自动换端口并同步配置。
+
+        排除段是 Hyper-V / WSL2 / WinNAT 启动时动态预留的，昨天可用的端口今天可能
+        就被系统吞掉（php-cgi 报 Cannot bind/listen socket）。这里只在「端口被排除
+        且确实没有进程在监听」时自愈，避免把正常运行的 php-cgi 误判成故障。
+        """
+        ranges = php_mod.excluded_port_ranges(refresh=True)
+        if not ranges:
+            return []
+        healed: dict[str, dict] = {}
+        for site in self.sites.list_sites():
+            version = site.get("php") or self.php.active()
+            if not version:
+                continue
+            key = self.php.version_key(version)
+            if key in healed:
+                continue
+            try:
+                port = cgi_port_for(site, self.php)
+            except Exception:  # noqa: BLE001
+                continue
+            if not php_mod.is_port_excluded(port, ranges) or port_listening(port):
+                continue
+            healed[key] = self.change_port(key, reload=True, restart=False)
+        return list(healed.values())
+
     def sync_all(self) -> list[tuple[str, int]]:
         """按当前站点配置对齐 php-cgi 进程。
 
         需要的端口启动，站点改过 PHP 版本后旧端口上的进程会被停掉，
         多余的进程也会回收。返回 [(版本, 端口)]。
         """
+        self.heal_excluded_ports()
         wanted: dict[int, tuple[str, Path]] = {}
         for site in self.sites.list_sites():
             version = site.get("php") or self.php.active()
@@ -211,8 +349,9 @@ class CgiManager:
 
     def restart_all(self) -> list[tuple[str, int]]:
         """全部停掉再按当前站点配置重新拉起（按端口去重），返回 [(版本, 端口)]。"""
+        self.heal_excluded_ports()
         # 旧实例 / GUI 重启后遗留的孤儿进程不在这张表里，不先清掉就会
-        # 在同一个端口上越堆越多（截图里 9804 有 3 个 php-cgi 就是这个原因）。
+        # 在同一个端口上越堆越多（截图里 32904 有 3 个 php-cgi 就是这个原因）。
         self.cleanup_stale()
         self.stop_all()
         started: list[tuple[str, int]] = []
@@ -301,7 +440,7 @@ class CgiManager:
 def version_processes(versions_dir: Path, version: str) -> list[tuple[int, str]]:
     """命令行里引用了该版本目录的 php-cgi 进程（含 GUI 重启后的孤儿）。
 
-    命令行形如 ``D:\\...\\versions\\8.4.27\\php-cgi.exe -b 127.0.0.1:9804``，
+    命令行形如 ``D:\\...\\versions\\8.4.27\\php-cgi.exe -b 127.0.0.1:32904``，
     用「版本目录 + 分隔符」匹配，避免 8.4.27 误伤 8.4.278。
     """
     target = str((versions_dir / version).resolve()).replace("/", "\\").lower()

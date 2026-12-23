@@ -57,7 +57,7 @@ def versions(sandbox, fake_php):
     cfg = load_config()
     cfg["php"] = {
         "active": "8.4.27",
-        "cgi_ports": {"8.4.27": 9804, "8.4.28": 9805, "8.3.36": 9803},
+        "cgi_ports": {"8.4.27": 32904, "8.4.28": 32905, "8.3.36": 32903},
     }
     save_config(cfg)
     return {"root": root, "old": old, "new": new, "other": other}
@@ -151,13 +151,13 @@ def test_apply_extensions_deduplicates_repeated_lines():
 def test_inherit_rebinds_sites(sandbox, versions):
     from core.version_pruner import inherit
 
-    folder = _add_site(sandbox, "8.4.27", 9804)
+    folder = _add_site(sandbox, "8.4.27", 32904)
     info = inherit("8.4.27", "8.4.28")
     assert info["sites"] == ["demo"]
     site = json.loads((folder / "site.json").read_text(encoding="utf-8"))
     conf = (folder / "site.conf").read_text(encoding="utf-8")
     assert site["php"] == "8.4.28"
-    assert "fastcgi_pass 127.0.0.1:9805;" in conf
+    assert "fastcgi_pass 127.0.0.1:32905;" in conf
     assert "# 用户手改保留" in conf
 
 

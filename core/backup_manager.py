@@ -15,7 +15,7 @@ import yaml
 from core import events, paths, version_pruner as vp
 from core.hosts_manager import HostsManager
 from core.nginx_manager import NginxManager
-from core.php_manager import PHPManager, _version_key
+from core.php_manager import CGI_PORT_MIN, PHPManager, _version_key
 from core.site_manager import SiteManager, cgi_port_for_version
 
 SCHEMA_VERSION = 1
@@ -526,7 +526,7 @@ def import_backup(
         folder = sites.sites_dir / name
         folder.mkdir(parents=True, exist_ok=True)
         sites._save_meta(name, site_data)
-        cgi_port = cgi_port_for_version(mapped_php, php) if mapped_php else 9000
+        cgi_port = cgi_port_for_version(mapped_php, php) if mapped_php else CGI_PORT_MIN
         if name in site_confs:
             conf_text = _patch_site_conf(site_confs[name], resolved_root, cgi_port, mapped_php)
         else:

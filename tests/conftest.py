@@ -56,6 +56,12 @@ def sandbox(tmp_path, monkeypatch):
     for mod in modules:
         importlib.reload(mod)
 
+    # Windows 排除端口段与 socket.bind 探测是机器相关的，测试里固定为
+    # 「无排除段 / 全部可绑定」，让 8.3→32903、8.4→32904 的断言稳定；
+    # 需要验证排除段逻辑的用例自行 monkeypatch 这两个函数。
+    monkeypatch.setattr(php_manager, "excluded_port_ranges", lambda refresh=False: [])
+    monkeypatch.setattr(php_manager, "is_port_bindable", lambda port, host="127.0.0.1": True)
+
     # restart_all() 会调 cleanup_stale() 清孤儿进程；测试里绝不能让它
     # 枚举并 taskkill 真机上正在跑的 php-cgi。用例需要时自行覆盖这个桩。
     monkeypatch.setattr(cgi_manager, "_list_php_cgi", lambda: [])

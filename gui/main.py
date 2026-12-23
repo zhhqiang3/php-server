@@ -139,6 +139,8 @@ class MainWindow(QMainWindow):
         self.settings_page.startup_update_downloaded.connect(self._on_startup_update_downloaded)
         self.php_page.changed.connect(self._sync)
         self.php_page.changed.connect(self.home_page.refresh)
+        # 端口改动会重写站点片段与 upstream，相关页签要立刻重绘
+        self.php_page.port_changed.connect(self._on_php_port_changed)
         # 首页点卡片 -> 跳到对应页签
         self.home_page.navigate.connect(self._goto_page)
         # Nginx 页 vHost 行「配置」-> 跳到站点页并选中该站点
@@ -390,6 +392,13 @@ class MainWindow(QMainWindow):
             if self._tray is not None:
                 self._tray.retranslate(lang)
             self._sync()
+
+    def _on_php_port_changed(self, version: str, port: int) -> None:
+        """FastCGI 端口已换：刷新依赖 upstream 展示的页面与事件流。"""
+        self.site_page.refresh()
+        self.nginx_page.refresh()
+        self.home_page.refresh()
+        self._sync()
 
     def _on_imported(self) -> None:
         """导入配置完成后刷新全局外观与全部页面状态。"""

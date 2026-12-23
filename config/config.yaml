@@ -9,8 +9,8 @@ php:
   - '8.0'
   - '7.4'
   cgi_ports:
-    8.3.36: 9803
-    8.4.28: 9805
+    8.3.36: 32903
+    8.4.28: 32904
 nginx:
   dir: data/nginx
   conf: data/nginx/conf/nginx.conf

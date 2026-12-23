@@ -8,9 +8,10 @@ import shutil
 from pathlib import Path
 
 from core.paths import load_config, resolve
-from core.php_manager import PHPManager
+from core.php_manager import PHPManager, _default_cgi_port
 
 _SERVER_RE = re.compile(r"^\s*server\s*\{", re.MULTILINE)
+_FASTCGI_PORT_RE = re.compile(r"(\bfastcgi_pass\s+[^\s;]*:)(\d+)(\s*;)", re.IGNORECASE)
 
 
 class SiteManager:
@@ -121,6 +122,55 @@ class SiteManager:
         (self.sites_dir / name / "site.json").write_text(
             json.dumps(site, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+
+    def rebind_fastcgi_port(
+        self,
+        old_port: int,
+        new_port: int,
+        version: str | None = None,
+        names: list[str] | None = None,
+    ) -> list[str]:
+        """把 fastcgi 端口由 old_port 改到 new_port，同步 site.json 与 site.conf。
+
+        只替换 fastcgi_pass 那一行里恰好等于 old_port 的端口，用户手改过的其它
+        片段内容保持不动；version 给定时只改绑定在该版本上的站点。
+        names 是换端口前算好的绑定站点列表（config.yaml 已改后不能再按端口反查）。
+        返回实际改动的站点名列表，供换端口流程做失败回滚与结果提示。
+        """
+        old, new = int(old_port), int(new_port)
+        if old == new:
+            return []
+        key = self.php.version_key(version) if version else None
+        allowed = set(names) if names is not None else None
+        changed: list[str] = []
+        for site in self.list_sites():
+            name = site["name"]
+            if allowed is not None and name not in allowed:
+                continue
+            if key and self.php.version_key(site.get("php") or self.php.active() or "") != key:
+                continue
+            if allowed is None and cgi_port_for(site, self.php) != old:
+                continue
+            touched = False
+            if int(site.get("cgi_port") or 0) == old:
+                site["cgi_port"] = new
+                self._save_meta(name, site)
+                touched = True
+            conf = self.conf_path(name)
+            if conf.exists():
+                text = conf.read_text(encoding="utf-8", errors="replace")
+
+                def _replace(m, target=new):
+                    return f"{m.group(1)}{target}{m.group(3)}" if int(m.group(2)) == old else m.group(0)
+
+                replaced, n = _FASTCGI_PORT_RE.subn(_replace, text)
+                if n and any(int(m.group(2)) == old for m in _FASTCGI_PORT_RE.finditer(text)):
+                    with conf.open("w", encoding="utf-8", newline="") as f:
+                        f.write(replaced)
+                    touched = True
+            if touched:
+                changed.append(name)
+        return changed
 
 
     @staticmethod
@@ -241,10 +291,7 @@ def cgi_port_for_version(version: str, php: PHPManager | None = None) -> int:
     try:
         return php.cgi_port(version)
     except Exception:  # noqa: BLE001 — 端口分配失败时用推算值兜底
-        m = re.match(r"^(\d+)\.(\d+)", version.strip())
-        if not m:
-            return 9000
-        return 9000 + int(m.group(1)) * 100 + int(m.group(2))
+        return _default_cgi_port(version)
 
 
 def cgi_port_for(site: dict, php: PHPManager | None = None) -> int:

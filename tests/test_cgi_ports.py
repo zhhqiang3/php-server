@@ -9,9 +9,9 @@ from core.php_manager import PHPManager
 
 
 def test_version_port_follows_version(sandbox):
-    assert cgi_port_for_version("8.3.36") == 9803
-    assert cgi_port_for_version("8.4.27") == 9804
-    assert cgi_port_for_version("7.4.33") == 9704
+    assert cgi_port_for_version("8.3.36") == 32903
+    assert cgi_port_for_version("8.4.27") == 32904
+    assert cgi_port_for_version("7.4.33") == 32804
 
 
 def test_different_versions_get_different_ports(sandbox):
@@ -25,7 +25,7 @@ def test_same_version_gets_same_port(sandbox):
 
 def test_site_uses_version_port(sandbox):
     site = {"php": "8.4.27", "port": 8080}
-    assert cgi_port_for(site) == 9804
+    assert cgi_port_for(site) == 32904
 
 
 def test_site_explicit_cgi_port_wins(sandbox):
@@ -49,7 +49,7 @@ def test_cgi_port_persisted_in_config(sandbox, fake_php):
     assert int(cfg["php"]["cgi_ports"]["8.3.36"]) == port
 
 
-@pytest.mark.parametrize("version,expected", [("8.3", 9803), ("8.4", 9804)])
+@pytest.mark.parametrize("version,expected", [("8.3", 32903), ("8.4", 32904)])
 def test_major_version_resolves_to_installed(sandbox, fake_php, version, expected):
     php = PHPManager()
     assert php.cgi_port(version) == expected

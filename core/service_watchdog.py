@@ -17,7 +17,7 @@ class WatchdogEvent:
     """一次守护巡检中产生的状态变化事件。"""
 
     level: str  # "INFO" | "SUCCESS" | "WARN" | "ERROR"
-    service: str  # e.g. "nginx" or "php-cgi:8.3.36:9803"
+    service: str  # e.g. "nginx" or "php-cgi:8.3.36:32903"
     message: str
     tripped: bool = False
 

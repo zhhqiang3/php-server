@@ -936,7 +936,7 @@ def title_tag(text: str) -> QLabel:
 
 
 def mono_chip(text: str) -> QLabel:
-    """等宽字体小芯片（如 :9804、路径）。"""
+    """等宽字体小芯片（如 :32904、路径）。"""
     lbl = QLabel(text)
     lbl.setProperty("monoChip", True)
     return lbl

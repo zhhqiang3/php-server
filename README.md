@@ -12,7 +12,8 @@ Windows 桌面工具，用 PyQt6 管理多版本 PHP、本地 Nginx 站点和 ho
 - **站点**：新增/编辑站点（域名、端口、目录、PHP 版本），每个站点有独立的 `data/sites/<名>/site.conf` 配置片段可单独编辑，主配置只 include 这些片段
 - **Nginx**：从 nginx.org 下载安装一个 Windows 版到 `data/nginx/`；启动/停止/重载/测试配置
 - **hosts**：在系统 hosts 里维护一段本工具的域名记录
-- **多版本共存**：每个 PHP 版本各占一个 fastcgi 端口（8.3.x → 9803、8.4.x → 9804…），同版本的多个站点共用一个 php-cgi 进程，不同版本互不干扰
+- **多版本共存**：每个 PHP 版本各占一个 fastcgi 端口（8.3.x → 32903、8.4.x → 32904…），同版本的多个站点共用一个 php-cgi 进程，不同版本互不干扰
+- **FastCGI 端口可改**：PHP 页直接输入端口或「自动分配」，一次完成配置写入、站点 `fastcgi_pass` 同步、旧进程停止、Nginx 重载与新端口拉起；分配时用 `socket.bind` 实测并自动避开 Windows 排除端口段
 - 站点页可单独**启动 / 重启 / 停止 php-cgi**，改完站点配置后重载 Nginx 会自动对齐 php-cgi（换版本时旧进程自动退出）
 - **控制台概览**（首页）：一键启动服务（Nginx + 全部 php-cgi 对齐）、一键重启、刷新；顶部命令条显示真实 CPU / 内存，卡片显示真实 PID、运行时长、OPcache / Xdebug 状态
 - **PHP 扩展编辑闭环**：PHP 页扩展开关可直接切换，「保存修改并重启 FastCGI」一次写入 php.ini（自动备份）并重启全部 php-cgi，「丢弃更改」复位
@@ -81,7 +82,8 @@ data/www/            默认网站目录
 
 ## 说明
 
-- 每个 PHP 版本一个 fastcgi 端口，默认 `9000 + 主版本*100 + 次版本`（8.3.36 → 9803、8.4.27 → 9804）；分配结果记在 `config.yaml` 的 `php.cgi_ports` 里，同一版本始终用同一个端口
+- 每个 PHP 版本一个 fastcgi 端口，默认落在 **32100–33000** 区间：`32100 + 主版本*100 + 次版本`（8.3.36 → 32903、8.4.27 → 32904、7.4.33 → 32804）；自动分配也只在该区间内搜索（排到上界会折回下界）。分配结果记在 `config.yaml` 的 `php.cgi_ports` 里，同一版本始终用同一个端口；手动指定的端口不受区间限制。新分配时用 `socket.bind` 实测，并跳过 `netsh interface ipv4 show excludedportrange` 列出的 Windows 排除端口段（Hyper-V / WSL2 / WinNAT 动态预留），避免 `Cannot bind/listen socket`；启动时若已登记的端口被系统新划入排除段且无人监听，会自动改端口并同步站点配置
+- PHP 页可改端口（或「自动分配」）：一次完成 `config.yaml` 写入 → `site.json` / `site.conf` 的 `fastcgi_pass` 同步 → 停旧端口 php-cgi → 重载 Nginx → 按新端口拉起；任一步失败回滚配置与站点片段
 - 站点端口（nginx 的 listen）和 php-cgi 端口是两回事：站点端口可以多个站点共用（靠域名区分），php-cgi 端口则按 PHP 版本分配，一个版本一个
 - 站点的 `fastcgi_pass` 写在 `site.conf` 里；Nginx 启动/重载前会重写主配置，但不会动各站点的片段，手改的片段内容安全
 - php.ini / hosts 写入前都会在同目录留 `*.bak-时间戳` 备份
@@ -90,6 +92,16 @@ data/www/            默认网站目录
 - PHP 页保存扩展走 `IniEditor.set_extensions()` 一次写入，只生成一个 `*.bak-时间戳` 备份，避免逐项保存反复覆盖同一个备份文件
 
 ## 更新记录
+
+### v0.5.0（2026-12-23）
+
+新增 **FastCGI 端口可视化配置**，根治 Windows 排除端口段导致的 `php-cgi` 启动失败：
+
+- **默认端口区间改为 32100–33000**：`32100 + 主版本*100 + 次版本`（8.3 → 32903、8.4 → 32904、7.4 → 32804）；自动分配只在此区间内搜索，上界自动折回下界；手动指定端口仍允许区间外的值
+- **端口可用性探测**：分配端口时用 `socket.bind` 实测，并跳过 `netsh interface ipv4 show excludedportrange protocol=tcp` 列出的 Windows 系统排除段（Hyper-V / WSL2 / WinNAT 动态预留），不再出现「端口没被占用却 `Cannot bind/listen socket`」；已登记端口被系统新划入排除段且无人监听时，`sync_all` / `restart_all` 前会自动换端口并同步站点配置
+- **PHP 页可改端口**：新增端口输入框与「应用端口」「自动分配」，改端口一次完成 `config.yaml` 写入 → `site.json` / `site.conf` 的 `fastcgi_pass` 同步 → 停旧端口 php-cgi（含孤儿进程）→ 重载 Nginx → 按新端口拉起；任一步失败回滚配置与站点片段，站点/Nginx/首页同步刷新，文案支持中英文
+- 手动设端口增加范围、版本冲突、排除段与真实可绑定校验；站点片段改写只替换 `fastcgi_pass` 行里恰好等于旧端口的数字，手改过的其它内容不动
+- 新增 15 项端口相关测试（共 262 个通过）
 
 ### v0.4.0（2026-12-22）
 

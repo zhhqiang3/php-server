@@ -72,7 +72,7 @@ def test_remove_deletes_site(mgr, tmp_path):
 def test_server_block_uses_version_port(mgr, tmp_path):
     site = mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.4.27")
     block = mgr.server_block(site)
-    assert "fastcgi_pass 127.0.0.1:9804;" in block
+    assert "fastcgi_pass 127.0.0.1:32904;" in block
     assert "listen 8080;" in block
     assert "server_name a.local;" in block
 
@@ -82,15 +82,15 @@ def test_two_versions_two_ports(mgr, tmp_path):
     s2 = mgr.add("s2", "b.local", 8081, str(tmp_path / "w2"), "8.4.27")
     p1 = mgr.server_block(s1)
     p2 = mgr.server_block(s2)
-    assert "9803" in p1 and "9804" in p2
-    assert "9803" not in p2 and "9804" not in p1
+    assert "32903" in p1 and "32904" in p2
+    assert "32903" not in p2 and "32904" not in p1
 
 
 def test_same_version_sites_share_port(mgr, tmp_path):
     s1 = mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
     s2 = mgr.add("s2", "b.local", 8081, str(tmp_path / "w2"), "8.3.36")
-    assert "9803" in mgr.server_block(s1)
-    assert "9803" in mgr.server_block(s2)
+    assert "32903" in mgr.server_block(s1)
+    assert "32903" in mgr.server_block(s2)
 
 
 def test_write_nginx_conf_includes_each_site(mgr, tmp_path):

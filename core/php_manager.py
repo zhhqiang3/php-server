@@ -5,7 +5,10 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import stat
+import subprocess
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -210,6 +213,7 @@ class PHPManager:
 
         多版本共存时每个版本各占一个端口；分配结果记在 config.yaml 的
         php.cgi_ports 里，同一个版本永远拿到同一个端口。
+        新分配时会自动避开 Windows TCP 排除端口段与已占用的端口。
         """
         key = self.version_key(version)
         if not key:
@@ -220,14 +224,65 @@ class PHPManager:
         if key in ports:
             return int(ports[key])
         used = {int(p) for p in ports.values()}
-        port = _default_cgi_port(key)
-        while port in used:
-            port += 1
-            if port > 9999:
-                raise RuntimeError("php-cgi 端口已用尽（9000-9999）")
+        port = find_free_cgi_port(_default_cgi_port(key), used=used)
         ports[key] = port
         save_config(cfg)
         return port
+
+    def set_cgi_port(self, version: str, port: int) -> int:
+        """手动指定某个 PHP 版本的 FastCGI 端口并写入 config.yaml。"""
+        key = self.version_key(version)
+        if not key:
+            raise ValueError("未指定 PHP 版本")
+        target = int(port)
+        if not (1024 <= target <= 65535):
+            raise ValueError("端口号必须在 1024–65535 之间")
+        cfg = load_config()
+        php_cfg = cfg.setdefault("php", {})
+        ports: dict[str, int] = php_cfg.setdefault("cgi_ports", {})
+        current = int(ports[key]) if key in ports else None
+        if current == target:
+            return target
+        for other_ver, other_port in ports.items():
+            if other_ver != key and int(other_port) == target:
+                raise ValueError(f"端口 {target} 已被 PHP {other_ver} 使用")
+        excluded = excluded_port_ranges(refresh=True)
+        if is_port_excluded(target, excluded):
+            raise ValueError(f"端口 {target} 位于 Windows 系统排除端口范围内，无法绑定")
+        # netsh 的排除列表可能滞后（Hyper-V / WSL2 动态预留），最终以真实 bind 为准
+        if not is_port_bindable(target):
+            raise ValueError(
+                f"端口 {target} 无法绑定：已被其它程序占用或系统保留；"
+                "若已有本工具的 php-cgi 在监听，说明当前配置已是该端口，无需重复设置"
+            )
+        ports[key] = target
+        save_config(cfg)
+        return target
+
+    def reassign_cgi_port(
+        self,
+        version: str,
+        *,
+        exclude_ports: set[int] | None = None,
+    ) -> int:
+        """为指定 PHP 版本重新分配一个可绑定的新端口（自动避开排除范围与冲突）。"""
+        key = self.version_key(version)
+        if not key:
+            raise ValueError("未指定 PHP 版本")
+        cfg = load_config()
+        php_cfg = cfg.setdefault("php", {})
+        ports: dict[str, int] = php_cfg.setdefault("cgi_ports", {})
+        old_port = int(ports[key]) if key in ports else None
+        used = {int(p) for v, p in ports.items() if v != key}
+        if exclude_ports:
+            used.update(int(p) for p in exclude_ports)
+        if old_port is not None:
+            used.add(old_port)
+        preferred = _default_cgi_port(key)
+        new_port = find_free_cgi_port(preferred, used=used)
+        ports[key] = new_port
+        save_config(cfg)
+        return new_port
 
 
 def _force_remove(func, path, exc_info) -> None:
@@ -242,15 +297,106 @@ def _force_remove(func, path, exc_info) -> None:
     func(path)
 
 
+# FastCGI 端口默认区间：避开 9000 段常见的 Windows / WSL2 / Docker 动态排除范围
+CGI_PORT_MIN = 32100
+CGI_PORT_MAX = 33000
+
+_EXCLUDED_RANGE_RE = re.compile(r"^\s*(\d+)\s+(\d+)\s*\*?\s*$")
+_EXCLUDED_TTL = 60.0
+_EXCLUDED_CACHE: tuple[float, list[tuple[int, int]]] | None = None
+
+
+def excluded_port_ranges(refresh: bool = False) -> list[tuple[int, int]]:
+    """读取 Windows TCP 排除端口范围（Hyper-V / WSL2 / WinNAT 预留）。
+
+    netsh 查询约需百毫秒且结果短期内稳定，缓存 60s；refresh=True 可强制重查。
+    """
+    global _EXCLUDED_CACHE
+    if sys.platform != "win32":
+        return []
+    now = time.monotonic()
+    if not refresh and _EXCLUDED_CACHE and now - _EXCLUDED_CACHE[0] < _EXCLUDED_TTL:
+        return list(_EXCLUDED_CACHE[1])
+    try:
+        out = subprocess.run(
+            ["netsh", "interface", "ipv4", "show", "excludedportrange", "protocol=tcp"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    ranges: list[tuple[int, int]] = []
+    for line in (out.stdout or "").splitlines():
+        m = _EXCLUDED_RANGE_RE.match(line)
+        if m:
+            start, end = int(m.group(1)), int(m.group(2))
+            if start <= end:
+                ranges.append((start, end))
+    _EXCLUDED_CACHE = (now, ranges)
+    return list(ranges)
+
+
+def is_port_excluded(port: int, ranges: list[tuple[int, int]] | None = None) -> bool:
+    """判断端口是否落在 Windows TCP 排除端口范围内。"""
+    target = int(port)
+    for start, end in excluded_port_ranges() if ranges is None else ranges:
+        if start <= target <= end:
+            return True
+    return False
+
+
+def is_port_bindable(port: int, host: str = "127.0.0.1") -> bool:
+    """探测本地端口当前是否真的允许 bind（可识别占用与系统保留端口）。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind((host, int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def find_free_cgi_port(
+    preferred: int,
+    *,
+    used: set[int] | None = None,
+    excluded: list[tuple[int, int]] | None = None,
+) -> int:
+    """从 preferred 开始寻找可用 FastCGI 端口（自动跳过已分配、系统排除及不可绑定端口）。
+
+    搜索范围固定为 CGI_PORT_MIN–CGI_PORT_MAX，从首选端口往后扫到上界后折回下界。
+    """
+    taken = used or set()
+    ranges = excluded_port_ranges() if excluded is None else excluded
+    start = int(preferred)
+    if not (CGI_PORT_MIN <= start <= CGI_PORT_MAX):
+        start = CGI_PORT_MIN
+    candidates = list(range(start, CGI_PORT_MAX + 1)) + list(range(CGI_PORT_MIN, start))
+    for port in candidates:
+        if port in taken:
+            continue
+        if is_port_excluded(port, ranges):
+            continue
+        if is_port_bindable(port):
+            return port
+    raise RuntimeError(f"php-cgi 可用端口已用尽（{CGI_PORT_MIN}–{CGI_PORT_MAX}）")
+
+
 def _default_cgi_port(version: str) -> int:
-    """首选端口：9000 + 主版本*100 + 次版本，例如 8.3.36 -> 9803。"""
+    """首选端口：32100 + 主版本*100 + 次版本，例如 8.3.36 -> 32903、8.4.27 -> 32904。
+
+    结果恒定落在 [32100, 33000) 内；主版本号异常大时对区间长度取模折回。
+    """
     m = re.match(r"^(\d+)\.(\d+)", version.strip())
     if not m:
-        return 9000
+        return CGI_PORT_MIN
     offset = int(m.group(1)) * 100 + int(m.group(2))
-    if offset >= 1000:  # 主版本很大时折回 9000 段
-        offset %= 1000
-    return 9000 + offset
+    return CGI_PORT_MIN + offset % (CGI_PORT_MAX - CGI_PORT_MIN)
 
 
 def _version_key(name: str) -> tuple:

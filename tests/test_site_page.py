@@ -35,21 +35,21 @@ def page(qapp, sandbox, fake_php, monkeypatch):
 
         def start_site(self, site):
             calls.append(("start_site", site["name"]))
-            return (site.get("php", ""), 9803)
+            return (site.get("php", ""), 32903)
 
         def sync_all(self):
             calls.append("sync_all")
-            return [("8.3.36", 9803)]
+            return [("8.3.36", 32903)]
 
         def restart_all(self):
             calls.append("restart_all")
-            return [("8.3.36", 9803)]
+            return [("8.3.36", 32903)]
 
         def stop_all(self):
             calls.append("stop_all")
 
         def running_ports(self):
-            return [("8.3.36", 9803)]
+            return [("8.3.36", 32903)]
 
     class FakeNginx:
         def running(self):
@@ -145,8 +145,8 @@ def test_table_shows_fastcgi_port(qapp, sandbox, fake_php, page):
     page.refresh()
     assert page.table.rowCount() == 2
     texts = [page.table.item(r, 5).text() for r in range(2)]
-    assert "127.0.0.1:9803" in texts
-    assert "127.0.0.1:9804" in texts
+    assert "127.0.0.1:32903" in texts
+    assert "127.0.0.1:32904" in texts
 
 
 def test_sync_conf_fields_updates_cgi_port(qapp, sandbox, fake_php, page):
@@ -155,7 +155,7 @@ def test_sync_conf_fields_updates_cgi_port(qapp, sandbox, fake_php, page):
     page.sites.update("s1", php_version="8.4.27")
     page._sync_conf_fields("s1")
     text = page.sites.read_conf("s1")
-    assert "fastcgi_pass 127.0.0.1:9804" in text
+    assert "fastcgi_pass 127.0.0.1:32904" in text
     assert "# php version: 8.4.27" in text
 
 

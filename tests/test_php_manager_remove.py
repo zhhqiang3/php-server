@@ -55,7 +55,7 @@ def test_remove_active_version_falls_back_and_cleans_port(sandbox, fake_php, php
 
     monkeypatch.setattr(cm, "_list_php_cgi", lambda: [])
     cfg = load_config()
-    cfg["php"] = {"active": "8.4.27", "cgi_ports": {"8.4.27": 9804, "8.3.36": 9803}}
+    cfg["php"] = {"active": "8.4.27", "cgi_ports": {"8.4.27": 32904, "8.3.36": 32903}}
     save_config(cfg)
 
     php.remove("8.4.27")
@@ -63,7 +63,7 @@ def test_remove_active_version_falls_back_and_cleans_port(sandbox, fake_php, php
     php_cfg = load_config()["php"]
     assert php_cfg["active"] == "8.3.36"
     assert "8.4.27" not in php_cfg["cgi_ports"]
-    assert php_cfg["cgi_ports"]["8.3.36"] == 9803
+    assert php_cfg["cgi_ports"]["8.3.36"] == 32903
 
 
 def test_version_processes_matches_exact_version_dir(sandbox, fake_php, monkeypatch):
@@ -72,8 +72,8 @@ def test_version_processes_matches_exact_version_dir(sandbox, fake_php, monkeypa
 
     root = Path(fake_php["8.4.27"]).parent
     lines = [
-        (101, str(root / "8.4.27" / "php-cgi.exe") + " -b 127.0.0.1:9804"),
-        (102, str(root / "8.4.278" / "php-cgi.exe") + " -b 127.0.0.1:9805"),
+        (101, str(root / "8.4.27" / "php-cgi.exe") + " -b 127.0.0.1:32904"),
+        (102, str(root / "8.4.278" / "php-cgi.exe") + " -b 127.0.0.1:32905"),
         (103, r"C:\other\php-cgi.exe -b 127.0.0.1:9806"),
     ]
     monkeypatch.setattr(cm, "_list_php_cgi", lambda: lines)
@@ -88,7 +88,7 @@ def test_terminate_version_processes_kills_and_waits(sandbox, fake_php, monkeypa
     monkeypatch.setattr(
         cm,
         "_list_php_cgi",
-        lambda: [(101, str(root / "8.4.27" / "php-cgi.exe") + " -b 127.0.0.1:9804")],
+        lambda: [(101, str(root / "8.4.27" / "php-cgi.exe") + " -b 127.0.0.1:32904")],
     )
     killed = []
     monkeypatch.setattr(cm.subprocess, "run", lambda args, **kw: killed.append(args))

@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QPalette
+from PyQt6.QtGui import QBrush, QIntValidator, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -48,6 +48,7 @@ from gui.widgets import DownloadBar, DownloadTask
 class PhpPage(QWidget):
     changed = pyqtSignal()
     view_ini_requested = pyqtSignal(str)  # 请求打开某个版本的 php.ini 配置
+    port_changed = pyqtSignal(str, int)  # (版本, 新端口)：通知其它页面刷新 upstream 展示
 
     def __init__(self) -> None:
         super().__init__()
@@ -136,6 +137,20 @@ class PhpPage(QWidget):
         info_row.addWidget(self._installed_sec_lbl)
         info_row.addWidget(self.active)
         info_row.addStretch(1)
+        # FastCGI 端口编辑：改端口时同步 config.yaml、站点片段与 Nginx / php-cgi
+        self._port_lbl = QLabel(i18n.tr("php.port_label"))
+        self.port_edit = QLineEdit()
+        self.port_edit.setFixedWidth(72)
+        self.port_edit.setValidator(QIntValidator(1024, 65535, self))
+        self.port_edit.setToolTip(i18n.tr("php.port_tip"))
+        self._port_apply_btn = QPushButton(i18n.tr("php.port_apply"))
+        self._port_apply_btn.setToolTip(i18n.tr("php.port_apply_tip"))
+        self._port_apply_btn.clicked.connect(lambda _checked=False: self.change_port())
+        self._port_auto_btn = ghost(i18n.tr("php.port_auto"))
+        self._port_auto_btn.setToolTip(i18n.tr("php.port_auto_tip"))
+        self._port_auto_btn.clicked.connect(lambda _checked=False: self.change_port(None))
+        for w in (self._port_lbl, self.port_edit, self._port_apply_btn, self._port_auto_btn):
+            info_row.addWidget(w)
         version_layout.addLayout(info_row)
         self.list.setMinimumHeight(100)
         version_layout.addWidget(self.list, 1)
@@ -280,6 +295,12 @@ class PhpPage(QWidget):
                 i18n.tr("php.col.actions"),
             ]
         )
+        self._port_lbl.setText(i18n.tr("php.port_label"))
+        self.port_edit.setToolTip(i18n.tr("php.port_tip"))
+        self._port_apply_btn.setText(i18n.tr("php.port_apply"))
+        self._port_apply_btn.setToolTip(i18n.tr("php.port_apply_tip"))
+        self._port_auto_btn.setText(i18n.tr("php.port_auto"))
+        self._port_auto_btn.setToolTip(i18n.tr("php.port_auto_tip"))
         self._use_btn.setText(i18n.tr("php.set_active"))
         self._use_btn.setToolTip(i18n.tr("php.set_active_tip"))
         self._ini_btn.setText(i18n.tr("php.edit_ini"))
@@ -435,11 +456,22 @@ class PhpPage(QWidget):
         if not version:
             self.detail_title.setText(i18n.tr("php.detail_empty"))
             self.modules_info.setText(i18n.tr("php.modules_empty"))
+            self.port_edit.clear()
+            self.port_edit.setEnabled(False)
+            self._port_apply_btn.setEnabled(False)
+            self._port_auto_btn.setEnabled(False)
             self._ext_states = {}
             self._ext_dirty.clear()
             self._fill_ext_table()
             return
         self.detail_title.setText(f"PHP {version}")
+        try:
+            self.port_edit.setText(str(self.mgr.cgi_port(version)))
+        except Exception:  # noqa: BLE001 — 端口分配失败时留空让用户自行指定
+            self.port_edit.clear()
+        self.port_edit.setEnabled(True)
+        self._port_apply_btn.setEnabled(True)
+        self._port_auto_btn.setEnabled(True)
 
         enabled = self.editor.enabled_extensions(version)
         self._ext_states = {ext.name: ext.name in enabled for ext in EXTENSIONS}
@@ -560,6 +592,41 @@ class PhpPage(QWidget):
         if cgi is not None and hasattr(cgi, "restart_all"):
             return cgi
         return CgiManager()
+
+    def change_port(self, port: int | None = ...) -> None:
+        """改当前版本 FastCGI 端口：核心层会同步 config.yaml、站点片段、Nginx 与 php-cgi。
+
+        port=None 表示自动挑一个真实可绑定的端口；不传参则读输入框。
+        """
+        version = self._selected()
+        if not version:
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("php.msg.select_version"))
+            return
+        if port is ...:
+            raw = self.port_edit.text().strip()
+            if not raw.isdigit():
+                QMessageBox.warning(self, i18n.tr("common.tip"), i18n.tr("php.msg.port_invalid"))
+                return
+            port = int(raw)
+        try:
+            result = self._cgi_manager().change_port(version, port)
+        except Exception as exc:  # noqa: BLE001
+            events.publish("ERROR", "php", f"PHP {version} 端口修改失败：{exc}")
+            _err(self, i18n.tr("php.msg.port_fail"), exc)
+            self._load_detail()
+            return
+        self.refresh()
+        self.changed.emit()
+        self.port_changed.emit(result["version"], result["new_port"])
+        msg = i18n.tr(
+            "php.msg.port_changed",
+            version=result["version"],
+            old=result["old_port"],
+            new=result["new_port"],
+            sites=len(result["sites"]),
+        )
+        self._status(msg)
+        events.publish("SUCCESS", "php", msg)
 
     def _open_ini_for(self, version: str) -> None:
         self.view_ini_requested.emit(version)

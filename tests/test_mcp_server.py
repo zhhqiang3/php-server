@@ -223,7 +223,7 @@ def test_update_site_regenerates_conf_and_syncs_hosts(sandbox, fake_php, monkeyp
     )["result"]["content"][0]["text"]
     assert "listen 8088;" in conf
     assert "server_name new.local;" in conf
-    assert "127.0.0.1:9804;" in conf
+    assert "127.0.0.1:32904;" in conf
     assert ("ensure", "old.local") in hosts_calls
     assert ("ensure", "new.local") in hosts_calls
     assert ("remove", "old.local") in hosts_calls
@@ -322,7 +322,7 @@ def test_discover_external_php_cgi_ports(sandbox, fake_php, monkeypatch):
     monkeypatch.setattr(
         cm,
         "_list_php_cgi",
-        lambda: [(4321, f'"{cgi_exe}" -b 127.0.0.1:9803')],
+        lambda: [(4321, f'"{cgi_exe}" -b 127.0.0.1:32903')],
     )
 
     server = LanStackMcpServer()
@@ -330,14 +330,14 @@ def test_discover_external_php_cgi_ports(sandbox, fake_php, monkeypatch):
         server.handle(_req(50, "tools/call", {"name": "lanstack_status", "arguments": {}}))
         ["result"]["content"][0]["text"]
     )
-    assert status["php_cgi_ports"] == {"8.3.36": 9803}
+    assert status["php_cgi_ports"] == {"8.3.36": 32903}
 
     php_rows = json.loads(
         server.handle(_req(51, "tools/call", {"name": "lanstack_list_php", "arguments": {}}))
         ["result"]["content"][0]["text"]
     )
     by_ver = {row["version"]: row for row in php_rows}
-    assert by_ver["8.3.36"]["fastcgi_port"] == ":9803"
+    assert by_ver["8.3.36"]["fastcgi_port"] == ":32903"
     assert "未运行" in by_ver["8.4.27"]["fastcgi_port"]
 
 
@@ -435,7 +435,7 @@ def test_hosts_permission_error_does_not_abort_site_tools(sandbox, fake_php, mon
     monkeypatch.setattr(hm.HostsManager, "remove", deny)
 
     server = LanStackMcpServer()
-    monkeypatch.setattr(server, "_sync_cgi", lambda: [("8.3.36", 9803)])
+    monkeypatch.setattr(server, "_sync_cgi", lambda: [("8.3.36", 32903)])
     add_r = server.handle(
         _req(
             70,

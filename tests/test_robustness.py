@@ -12,12 +12,12 @@ def test_cgi_wait_for_ready_reports_log_on_instant_exit(sandbox, fake_php):
     import core.cgi_manager as cm
 
     mgr = cm.CgiManager()
-    log = mgr.log_path("8.3.36", 9803)
+    log = mgr.log_path("8.3.36", 32903)
     log.write_text("Address already in use", encoding="utf-8")
 
     proc = SimpleNamespace(poll=lambda: 1)
     with pytest.raises(RuntimeError, match="Address already in use"):
-        mgr._wait_for_ready(proc, "8.3.36", 9803, log, timeout=0.2)
+        mgr._wait_for_ready(proc, "8.3.36", 32903, log, timeout=0.2)
 
 
 def test_nginx_start_does_not_use_pipes(sandbox, monkeypatch):
