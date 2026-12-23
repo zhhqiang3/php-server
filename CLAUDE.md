@@ -51,16 +51,20 @@ cd "D:/code/hq/php-server" && python -m PyInstaller php-server.spec --noconfirm 
    printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' | "D:/code/hq/php-server/dist/php-server.exe" --mcp
    ```
    预期：回 2 行 JSON，`serverInfo.version` 等于本次版本号，工具数量正确。
-2. 发布 Release 并上传 exe。**标题格式固定为 `vX.Y.Z — <主题短语>`**（em dash 连接，如 `v0.3.2 — 应用内自动更新`）；`--notes` 写用户视角的变更摘要，与 README 更新记录一致；**直接发布，不留草稿**：
+2. 发布 Release 并上传 exe。**附件名固定为 `php-server.exe`**（不要改名为 `php-server-vX.Y.Z.exe`，也不要打 zip，与 `core/updater.py` 的 `DEFAULT_EXE_NAME` 保持一致）；**标题格式固定为 `vX.Y.Z — <主题短语>`**（em dash 连接，如 `v0.3.2 — 应用内自动更新`）；`--notes` 写用户视角的变更摘要，与 README 更新记录一致；**直接发布，不留草稿**：
    ```bash
    cd "D:/code/hq/php-server" && gh release create vX.Y.Z dist/php-server.exe --title "vX.Y.Z — <主题短语>" --notes "<变更摘要>" --latest
    ```
 
 ### 6. 发布后确认
 
-- Release 页可见且附件可下载；
-- 应用内「设置 → 版本更新 → 检查更新」能检测到新版本（更新器读 GitHub Releases API）；
-- GitHub Pages 网站版本号已更新（push 后 1–2 分钟自动部署）。
+1. 强制校验 Release 元数据与附件（非草稿、非预发布、标题格式正确、`php-server.exe` 已上传且 `size > 0`）：
+   ```powershell
+   gh release view vX.Y.Z --json tagName,name,isDraft,isPrerelease,assets --jq '{tag:.tagName,title:.name,draft:.isDraft,pre:.isPrerelease,assets:[.assets[]|{name:.name,size:.size,state:.state}]}'
+   ```
+2. Release 页可见且 `php-server.exe` 可下载；
+3. 应用内「设置 → 版本更新 → 检查更新」能检测到新版本（更新器读 GitHub Releases API；API 限流时仅能识别版本号并跳转发布页）；
+4. GitHub Pages 网站版本号已更新（push 后 1–2 分钟自动部署）。
 
 ### 注意事项
 
