@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 
 from core import events, i18n, system_metrics
 from core.nginx_manager import NginxManager
+from gui.busy import BusyPageMixin
 from gui.ui import (
     PageHeader,
     badge,
@@ -54,7 +55,7 @@ LEVEL_COLORS = {
 }
 
 
-class NginxPage(QWidget):
+class NginxPage(BusyPageMixin, QWidget):
     # vHost 行「配置」按钮：请求主窗口跳到站点页并选中该站点
     goto_site = pyqtSignal(str)
     # 跨线程安全投递事件（如后台导入线程 publish 的事件）
@@ -70,7 +71,7 @@ class NginxPage(QWidget):
         self.version_box = QComboBox()
         self.version_box.setMinimumWidth(160)
         self.load_versions_btn = QPushButton(i18n.tr("nginx.load_versions"))
-        self.load_versions_btn.clicked.connect(self.load_versions)
+        self.load_versions_btn.clicked.connect(self._on_load_versions_clicked)
         self._install_btn = primary(i18n.tr("nginx.download_install"))
         self._install_btn.clicked.connect(self.install)
 
@@ -105,13 +106,13 @@ class NginxPage(QWidget):
         self.path_label.setStyleSheet("background: transparent; border: none;")
 
         self.toggle_btn = primary(i18n.tr("common.start"))
-        self.toggle_btn.clicked.connect(self.toggle_run)
+        self.toggle_btn.clicked.connect(self._on_toggle_run_clicked)
         self._reload_btn = QPushButton(i18n.tr("common.reload"))
-        self._reload_btn.clicked.connect(self.reload)
+        self._reload_btn.clicked.connect(self._on_reload_clicked)
         self._test_btn = QPushButton(i18n.tr("nginx.test_conf"))
-        self._test_btn.clicked.connect(self.test_config)
+        self._test_btn.clicked.connect(self._on_test_config_clicked)
         self.uninstall_btn = danger(i18n.tr("nginx.uninstall"), i18n.tr("nginx.uninstall_tip"))
-        self.uninstall_btn.clicked.connect(self.uninstall)
+        self.uninstall_btn.clicked.connect(self._on_uninstall_clicked)
 
         state_row = QHBoxLayout()
         state_row.setSpacing(10)
@@ -441,7 +442,7 @@ class NginxPage(QWidget):
             row_l.setSpacing(2)
             test_btn = ghost(i18n.tr("nginx.row.test"))
             test_btn.setToolTip(i18n.tr("nginx.row.test_tip", host=host))
-            test_btn.clicked.connect(lambda _checked=False, h=host: self._test_vhost(h))
+            test_btn.clicked.connect(lambda _checked=False, h=host: self._on_test_vhost(h))
             open_btn = ghost(i18n.tr("common.open"))
             open_btn.setToolTip(i18n.tr("nginx.row.open_tip", host=host, port=port))
             open_btn.clicked.connect(
@@ -464,8 +465,23 @@ class NginxPage(QWidget):
         except Exception as exc:  # noqa: BLE001
             events.publish("ERROR", "nginx", f"{host} · 配置测试失败：{exc}")
             return
-        tail = (out or "").strip().splitlines()
-        events.publish("SUCCESS", "nginx", f"{host} · nginx -t 通过 · {tail[-1] if tail else '语法正常'}")
+        self._apply_test_vhost(host, out)
+
+    def _apply_test_vhost(self, host: str, payload: object) -> None:
+        tail = (str(payload or "")).strip().splitlines()
+        events.publish(
+            "SUCCESS", "nginx", f"{host} · nginx -t 通过 · {tail[-1] if tail else '语法正常'}"
+        )
+
+    def _on_test_vhost(self, host: str) -> None:
+        self.busy_run(
+            i18n.tr("busy.nginx_test"),
+            self.mgr.test_config,
+            apply=lambda payload: self._apply_test_vhost(host, payload),
+            on_error=lambda msg: events.publish(
+                "ERROR", "nginx", f"{host} · 配置测试失败：{msg}"
+            ),
+        )
 
     def php_stub(self):
         """fastcgi 端口换算需要的 PHPManager；懒加载避免循环依赖。"""
@@ -484,12 +500,11 @@ class NginxPage(QWidget):
 
     # ---------- 安装 ----------
 
-    def load_versions(self) -> None:
-        try:
-            versions = self.mgr.available()
-        except Exception as exc:  # noqa: BLE001
-            _err(self, i18n.tr("nginx.msg.fetch_fail"), exc)
-            return
+    def _work_load_versions(self) -> list:
+        return self.mgr.available()
+
+    def _apply_load_versions(self, payload: object) -> None:
+        versions = payload if isinstance(payload, list) else []
         if not versions:
             QMessageBox.warning(self, i18n.tr("common.tip"), i18n.tr("nginx.msg.no_win_ver"))
             return
@@ -497,6 +512,23 @@ class NginxPage(QWidget):
         for version, _url in versions:
             self.version_box.addItem(version)
         self._append(f"官网可下载版本：{', '.join(v for v, _ in versions[:10])} …")
+
+    def load_versions(self) -> None:
+        try:
+            versions = self._work_load_versions()
+        except Exception as exc:  # noqa: BLE001
+            _err(self, i18n.tr("nginx.msg.fetch_fail"), exc)
+            return
+        self._apply_load_versions(versions)
+
+    def _on_load_versions_clicked(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.nginx_versions"),
+            self._work_load_versions,
+            apply=self._apply_load_versions,
+            err_title=i18n.tr("nginx.msg.fetch_fail"),
+            buttons=(self.load_versions_btn,),
+        )
 
     def install(self) -> None:
         if self.download.task is not None and self.download.task.isRunning():
@@ -534,66 +566,141 @@ class NginxPage(QWidget):
 
     # ---------- 卸载 ----------
 
-    def uninstall(self) -> None:
+    def _confirm_uninstall(self) -> bool:
         version = self.mgr.version() or ""
         answer = QMessageBox.question(
             self,
             i18n.tr("nginx.msg.uninstall_title"),
             i18n.tr("nginx.msg.uninstall_confirm", version=version),
         )
-        if answer != QMessageBox.StandardButton.Yes:
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _apply_uninstall(self, version: str) -> None:
+        self._append(f"已卸载 Nginx {version}")
+        self.refresh()
+
+    def uninstall(self) -> None:
+        version = self.mgr.version() or ""
+        if not self._confirm_uninstall():
             return
         try:
             self.mgr.uninstall()
         except Exception as exc:  # noqa: BLE001
             _err(self, i18n.tr("nginx.msg.uninstall_fail"), exc)
             return
-        self._append(f"已卸载 Nginx {version}")
-        self.refresh()
+        self._apply_uninstall(version)
+
+    def _on_uninstall_clicked(self) -> None:
+        version = self.mgr.version() or ""
+        if not self._confirm_uninstall():
+            return
+        self.busy_run(
+            i18n.tr("busy.nginx_uninstall"),
+            self.mgr.uninstall,
+            apply=lambda _payload: self._apply_uninstall(version),
+            err_title=i18n.tr("nginx.msg.uninstall_fail"),
+            buttons=(self.uninstall_btn,),
+        )
 
     # ---------- 进程 ----------
 
+    def _work_run(self, start: bool) -> None:
+        """线程安全：只做进程启停 + 守护期望状态 + 事件。"""
+        watchdog = getattr(self, "watchdog", None)
+        if start:
+            self.mgr.start()
+            if watchdog is not None:
+                watchdog.set_desired_running(True, reset=True)
+            events.publish("SUCCESS", "nginx", i18n.tr("site.msg.nginx_started"))
+        else:
+            self.mgr.stop()
+            if watchdog is not None:
+                watchdog.set_desired_running(False)
+            events.publish("SYSTEM", "nginx", i18n.tr("site.msg.nginx_stopped"))
+
+    def _fail_run(self, start: bool, message: str) -> None:
+        if start:
+            self._append(message)
+            _err(self, i18n.tr("site.msg.start_fail"), message)
+        else:
+            events.publish("ERROR", "nginx", f"停止失败：{message}")
+            _err(self, i18n.tr("site.msg.stop_fail"), message)
+        self.refresh()
+
     def toggle_run(self) -> None:
         """按当前状态启动或停止。"""
-        watchdog = getattr(self, "watchdog", None)
-        if self.mgr.running():
-            try:
-                self.mgr.stop()
-                if watchdog is not None:
-                    watchdog.set_desired_running(False)
-                events.publish("SYSTEM", "nginx", i18n.tr("site.msg.nginx_stopped"))
-            except Exception as exc:  # noqa: BLE001
-                events.publish("ERROR", "nginx", f"停止失败：{exc}")
-                _err(self, i18n.tr("site.msg.stop_fail"), exc)
-        else:
-            try:
-                self.mgr.start()
-                if watchdog is not None:
-                    watchdog.set_desired_running(True, reset=True)
-                events.publish("SUCCESS", "nginx", i18n.tr("site.msg.nginx_started"))
-            except Exception as exc:  # noqa: BLE001
-                self._append(str(exc))
-                _err(self, i18n.tr("site.msg.start_fail"), exc)
+        start = not self.mgr.running()
+        try:
+            self._work_run(start)
+        except Exception as exc:  # noqa: BLE001
+            self._fail_run(start, str(exc))
+            return
+        self.refresh()
+
+    def _on_toggle_run_clicked(self) -> None:
+        start = not self.mgr.running()
+        self.busy_run(
+            i18n.tr("busy.nginx_start" if start else "busy.nginx_stop"),
+            lambda: self._work_run(start),
+            apply=lambda _payload: self.refresh(),
+            on_error=lambda msg: self._fail_run(start, msg),
+            buttons=(self.toggle_btn,),
+            detail=i18n.tr("busy.detail.stack"),
+        )
+
+    def _work_reload(self) -> None:
+        self.mgr.reload()
+        events.publish("SUCCESS", "nginx", i18n.tr("site.msg.reloaded"))
+
+    def _fail_reload(self, message: str) -> None:
+        self._append(message)
+        _err(self, i18n.tr("site.msg.reload_fail"), message)
         self.refresh()
 
     def reload(self) -> None:
         try:
-            self.mgr.reload()
-            events.publish("SUCCESS", "nginx", i18n.tr("site.msg.reloaded"))
+            self._work_reload()
         except Exception as exc:  # noqa: BLE001
-            self._append(str(exc))
-            _err(self, i18n.tr("site.msg.reload_fail"), exc)
+            self._fail_reload(str(exc))
+            return
         self.refresh()
+
+    def _on_reload_clicked(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.nginx_reload"),
+            self._work_reload,
+            apply=lambda _payload: self.refresh(),
+            on_error=self._fail_reload,
+            buttons=(self._reload_btn,),
+        )
+
+    def _work_test_config(self) -> str:
+        return self.mgr.test_config()
+
+    def _apply_test_config(self, payload: object) -> None:
+        self._append(str(payload) or i18n.tr("site.msg.nginx_t_ok"))
+        self._status(i18n.tr("nginx.msg.test_ok_status"))
+
+    def _fail_test_config(self, message: str) -> None:
+        self._append(message)
+        _err(self, i18n.tr("site.msg.conf_invalid"), message)
 
     def test_config(self) -> None:
         try:
-            output = self.mgr.test_config()
+            output = self._work_test_config()
         except Exception as exc:  # noqa: BLE001
-            self._append(str(exc))
-            _err(self, i18n.tr("site.msg.conf_invalid"), exc)
+            self._fail_test_config(str(exc))
             return
-        self._append(output or i18n.tr("site.msg.nginx_t_ok"))
-        self._status(i18n.tr("nginx.msg.test_ok_status"))
+        self._apply_test_config(output)
+
+    def _on_test_config_clicked(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.nginx_test"),
+            self._work_test_config,
+            apply=self._apply_test_config,
+            on_error=self._fail_test_config,
+            buttons=(self._test_btn,),
+        )
 
 
 def _err(parent, title: str, exc: Exception) -> None:

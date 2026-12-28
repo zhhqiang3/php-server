@@ -69,6 +69,8 @@ def test_toggle_action_delegates(pages, monkeypatch):
     calls = []
     monkeypatch.setattr(pages.site_page, "toggle_nginx", lambda: calls.append("toggle"))
     pages.nginx_toggle.click()
+    # 按钮槽走 loading 调度：等后台任务结束再断言
+    assert pages.busy_wait(), "loading 任务应在超时前结束"
     assert calls == ["toggle"]
 
 
@@ -79,6 +81,7 @@ def test_reload_and_add_actions_delegate(pages, monkeypatch):
     monkeypatch.setattr(pages.site_page, "add", lambda: calls.append("add"))
     for btn in pages.site_card.findChildren(type(pages.add_site_btn)):
         btn.click()
+        assert pages.busy_wait(), "loading 任务应在超时前结束"
     assert sorted(calls) == ["add", "reload"]
 
 

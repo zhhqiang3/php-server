@@ -22,11 +22,18 @@ from PyQt6.QtWidgets import (
 
 from core import i18n
 from core.log_manager import LogFile, nginx_logs, php_log_hint, php_logs
+from core.paths import load_config, save_config
 from core.php_manager import PHPManager
+from gui.busy import BusyPageMixin
 from gui.ui import PageHeader, card_panel, danger
 
+# 自动刷新间隔默认值（秒）与可选范围
+DEFAULT_INTERVAL = 15
+MIN_INTERVAL = 1
+MAX_INTERVAL = 60
 
-class LogPage(QWidget):
+
+class LogPage(BusyPageMixin, QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.php = PHPManager()
@@ -36,21 +43,21 @@ class LogPage(QWidget):
         self.source.setMinimumWidth(260)
         self.source.currentIndexChanged.connect(lambda _i: self.load())
         self._reload_btn = QPushButton(i18n.tr("logs.rescan"))
-        self._reload_btn.clicked.connect(self.rescan)
+        self._reload_btn.clicked.connect(self._on_rescan_clicked)
 
         self.follow = QCheckBox(i18n.tr("logs.auto_refresh"))
         self.follow.setChecked(True)
         self.interval = QSpinBox()
-        self.interval.setRange(1, 60)
-        self.interval.setValue(2)
+        self.interval.setRange(MIN_INTERVAL, MAX_INTERVAL)
+        self.interval.setValue(self._saved_interval())
         self.interval.setSuffix(i18n.tr("logs.sec_suffix"))
-        self.interval.valueChanged.connect(self._restart_timer)
+        self.interval.valueChanged.connect(self._on_interval_changed)
         self.follow.toggled.connect(self._restart_timer)
 
         self._open_btn = QPushButton(i18n.tr("logs.open_dir"))
         self._open_btn.clicked.connect(self.open_dir)
         self._clear_btn = danger(i18n.tr("logs.clear_log"), i18n.tr("logs.clear_log_tip"))
-        self._clear_btn.clicked.connect(self.clear_log)
+        self._clear_btn.clicked.connect(self._on_clear_clicked)
         self._copy_btn = QPushButton(i18n.tr("logs.copy_all"))
         self._copy_btn.clicked.connect(self.copy_all)
 
@@ -73,7 +80,7 @@ class LogPage(QWidget):
         self.filter_edit.textChanged.connect(lambda _t: self.load())
 
         self._export_btn = QPushButton(i18n.tr("logs.export_log"))
-        self._export_btn.clicked.connect(self.export_log)
+        self._export_btn.clicked.connect(self._on_export_clicked)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -135,6 +142,60 @@ class LogPage(QWidget):
             self.text.setPlainText(i18n.tr("logs.empty_msg"))
         else:
             self.load()
+
+    # ---------- 刷新间隔（改动即写入配置缓存，重启后保留） ----------
+
+    @staticmethod
+    def _saved_interval() -> int:
+        """读配置里的刷新间隔；没配或非法时用默认值。"""
+        try:
+            raw = (load_config().get("ui") or {}).get("log_refresh_interval", DEFAULT_INTERVAL)
+            value = int(raw)
+        except (AttributeError, TypeError, ValueError, OSError):
+            return DEFAULT_INTERVAL
+        return max(MIN_INTERVAL, min(MAX_INTERVAL, value))
+
+    def _on_interval_changed(self, value: int) -> None:
+        self._restart_timer()
+        self._save_interval(value)
+
+    def _save_interval(self, value: int) -> None:
+        try:
+            cfg = load_config()
+            ui = cfg.setdefault("ui", {})
+            if ui.get("log_refresh_interval") == value:
+                return
+            ui["log_refresh_interval"] = value
+            save_config(cfg)
+        except Exception:  # noqa: BLE001 — 写缓存失败不影响刷新本身
+            return
+        self.hint.setText(i18n.tr("logs.interval_saved", n=value))
+
+    # ---------- 按钮槽（带 loading） ----------
+
+    def _on_rescan_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.logs_rescan"),
+            self.rescan,
+            buttons=(self._reload_btn,),
+            overlay=False,
+        )
+
+    def _on_clear_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.logs_clear"),
+            self.clear_log,
+            buttons=(self._clear_btn,),
+            overlay=False,
+        )
+
+    def _on_export_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.logs_export"),
+            self.export_log,
+            buttons=(self._export_btn,),
+            overlay=False,
+        )
 
     # ---------- 扫描 ----------
 
@@ -236,7 +297,8 @@ class LogPage(QWidget):
         self.hint.setText(i18n.tr("logs.exported", path=path))
 
     def _restart_timer(self) -> None:
-        if self.follow.isChecked():
+        # 页面不可见时不轮询：日志页常驻后台标签，隐藏期间读盘纯属浪费
+        if self.follow.isChecked() and self.isVisible():
             self.timer.start(self.interval.value() * 1000)
         else:
             self.timer.stop()

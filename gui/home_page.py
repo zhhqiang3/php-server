@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import webbrowser
+from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -22,13 +23,15 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core import events, i18n, system_metrics
+from core import events, firewall, i18n, system_metrics
 from core.ini_editor import IniEditor
 from core.log_manager import nginx_logs, php_logs
+from gui.busy import BusyPageMixin
 from gui.ui import (
     Card,
     PageHeader,
     badge,
+    banner,
     dot,
     mono_chip,
     primary,
@@ -38,7 +41,7 @@ from gui.ui import (
 )
 
 
-class HomePage(QWidget):
+class HomePage(BusyPageMixin, QWidget):
     # 点卡片请求跳转，携带目标页 widget；主窗口负责切页签
     navigate = pyqtSignal(object)
 
@@ -55,14 +58,14 @@ class HomePage(QWidget):
         self.header = PageHeader(i18n.tr("home.title"), i18n.tr("home.subtitle"))
         self.header.add_tag("DAEMON ACTIVE")
         self.start_all_btn = primary(i18n.tr("home.start_all"), i18n.tr("home.start_all_tip"))
-        self.start_all_btn.clicked.connect(self._start_all)
+        self.start_all_btn.clicked.connect(self._on_start_all)
         self.restart_all_btn = QPushButton(i18n.tr("home.restart_all"))
         self.restart_all_btn.setToolTip(i18n.tr("home.restart_all_tip"))
-        self.restart_all_btn.clicked.connect(self._restart_all)
+        self.restart_all_btn.clicked.connect(self._on_restart_all)
         self.refresh_btn = QPushButton(i18n.tr("common.refresh"))
         self.refresh_btn.setMinimumWidth(60)
         self.refresh_btn.setToolTip(i18n.tr("home.refresh_tip"))
-        self.refresh_btn.clicked.connect(self._do_refresh)
+        self.refresh_btn.clicked.connect(self._on_refresh)
         self.header.add_actions([self.start_all_btn, self.restart_all_btn, self.refresh_btn])
 
         # --- 顶部命令条（稿面 WORKSPACE / LOCAL-DEV-STACK） ---
@@ -77,7 +80,7 @@ class HomePage(QWidget):
 
         # 站点卡：卡片右上「重载配置 / 新增站点…」；footer 用链接式按钮（不抢主操作）
         self._site_reload_btn = QPushButton(i18n.tr("common.reload_conf"))
-        self._site_reload_btn.clicked.connect(self._reload)
+        self._site_reload_btn.clicked.connect(self._on_reload_clicked)
         self.site_card.add_action(self._site_reload_btn)
         self.add_site_btn = primary(i18n.tr("home.add_site"))
         self.add_site_btn.clicked.connect(self._add_site)
@@ -89,10 +92,10 @@ class HomePage(QWidget):
 
         # Nginx 卡：启停共用一个按钮，按状态切换
         self.nginx_toggle = primary(i18n.tr("common.start"))
-        self.nginx_toggle.clicked.connect(self._toggle_nginx)
+        self.nginx_toggle.clicked.connect(self._on_toggle_nginx)
         self.nginx_card.add_action(self.nginx_toggle)
         self._nginx_reload_btn = QPushButton(i18n.tr("common.reload_conf"))
-        self._nginx_reload_btn.clicked.connect(self._reload)
+        self._nginx_reload_btn.clicked.connect(self._on_reload_clicked)
         self.nginx_card.add_footer_stretch()
         self.nginx_card.add_footer(self._nginx_reload_btn)
         self._open_nginx_link = QPushButtonLink(i18n.tr("home.open_nginx"))
@@ -138,11 +141,21 @@ class HomePage(QWidget):
         grid.addWidget(self.hosts_card, 1, 1)
         grid.addWidget(self.log_card, 2, 0, 1, 2)
 
+        # --- 防火墙提示横幅（默认隐藏；主窗口检测到 nginx/php-cgi 未放行时点亮）---
+        self.firewall_banner = banner(i18n.tr("firewall.banner.body"), "warning")
+        self._fw_allow_btn = QPushButton(i18n.tr("firewall.btn.allow"))
+        self._fw_allow_btn.clicked.connect(self._on_firewall_allow)
+        banner_layout = self.firewall_banner.layout()
+        if banner_layout is not None:
+            banner_layout.addWidget(self._fw_allow_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.firewall_banner.setVisible(False)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 14)
         layout.setSpacing(12)
         layout.addWidget(self.command_bar)
         layout.addWidget(self.header)
+        layout.addWidget(self.firewall_banner)
         layout.addLayout(grid)
         layout.addStretch(1)
 
@@ -258,60 +271,218 @@ class HomePage(QWidget):
         self._hosts_open_btn.setText(i18n.tr("home.hosts_open"))
         self._hosts_footer_lbl.setText(i18n.tr("home.hosts_loopback"))
         self._open_logs_link.setText(i18n.tr("home.open_logs"))
+        self._fw_allow_btn.setText(i18n.tr("firewall.btn.allow"))
+        for lbl in self.firewall_banner.findChildren(QLabel):
+            if lbl.property("bannerText"):
+                lbl.setText(i18n.tr("firewall.banner.body"))
+        self.refresh()
+
+    # ---------- 防火墙放行（只读检测 + 用户点按钮才写规则） ----------
+
+    def firewall_targets(self) -> list[Path]:
+        """本工具会启动的可执行文件：nginx.exe 与各版本 php-cgi.exe。"""
+        exes: list[Path] = []
+        try:
+            nginx_exe = self.site_page.nginx.exe()
+        except Exception:  # noqa: BLE001
+            nginx_exe = None
+        if nginx_exe:
+            exes.append(Path(nginx_exe))
+        try:
+            for version in self.php_page.mgr.installed():
+                cgi = self.php_page.mgr.cgi_exe(version)
+                if cgi:
+                    exes.append(Path(cgi))
+        except Exception:  # noqa: BLE001
+            pass
+        seen: set[str] = set()
+        unique: list[Path] = []
+        for exe in exes:
+            key = str(exe).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(exe)
+        return unique
+
+    def set_firewall_notice(self, needed: bool) -> None:
+        self.firewall_banner.setVisible(bool(needed))
+
+    def _on_firewall_allow(self) -> None:
+        targets = self.firewall_targets()
+        self.busy_run(
+            i18n.tr("busy.firewall"),
+            lambda: [firewall.add_allow_rule(exe) for exe in targets],
+            apply=self._apply_firewall_allow,
+            buttons=(self._fw_allow_btn,),
+            detail="netsh advfirewall",
+        )
+
+    def _apply_firewall_allow(self, payload: object) -> None:
+        results = payload if isinstance(payload, list) else []
+        added = sum(1 for ok, status in results if ok and status == "added")
+        need_admin = any(status == "need-admin" for _ok, status in results)
+        failed = [status for ok, status in results if not ok and str(status).startswith("failed")]
+        if added:
+            msg = i18n.tr("firewall.msg.added", n=added)
+        elif need_admin:
+            msg = i18n.tr("firewall.msg.need_admin")
+        elif failed:
+            msg = i18n.tr("firewall.msg.failed", err=str(failed[0]).split(":", 1)[-1])
+        elif results:
+            msg = i18n.tr("firewall.msg.exists")
+        else:
+            msg = i18n.tr("firewall.msg.none")
+        events.publish("SUCCESS" if added else "WARN", "firewall", msg)
+        self._status(msg)
+        # 还有没放行的就继续留着横幅
+        self.set_firewall_notice(any(not ok for ok, _status in results))
+
+    # ---------- 一键启动 / 一键重启（后台线程 + loading） ----------
+
+    def _work_start_all(self) -> int:
+        """线程安全：只碰进程与配置，返回对齐的 php-cgi 数量；Nginx 未装返回 -1。"""
+        nginx, cgi = self.site_page.nginx, self.site_page.cgi
+        if not nginx.installed():
+            return -1
+        if not nginx.running():
+            nginx.start()
+            events.publish("SUCCESS", "nginx", i18n.tr("site.msg.nginx_started"))
+        started = cgi.sync_all()
+        if self.watchdog is not None:
+            self.watchdog.set_desired_running(True, reset=True)
+        return len(started)
+
+    def _apply_start_all(self, payload: object) -> None:
+        count = int(payload) if isinstance(payload, int) else 0
+        if count < 0:
+            msg = i18n.tr("home.msg.nginx_missing_start")
+            events.publish("WARN", "home", msg)
+        else:
+            msg = i18n.tr("home.msg.start_done", n=count)
+            events.publish("SUCCESS", "home", msg)
+        self._status(msg)
+        self.refresh()
+
+    def _fail_start_all(self, message: str) -> None:
+        msg = i18n.tr("home.msg.start_fail", err=message)
+        events.publish("ERROR", "home", msg)
+        self._status(msg)
         self.refresh()
 
     def _start_all(self) -> None:
-        """稿面「一键启动服务」：Nginx 启动 + 按站点对齐全部 php-cgi。"""
-        nginx, cgi = self.site_page.nginx, self.site_page.cgi
+        """同步入口（内部调用 / 测试）：work + apply 连着跑。"""
         try:
-            if not nginx.installed():
-                events.publish("WARN", "home", i18n.tr("home.msg.nginx_missing_start"))
-                self._status(i18n.tr("home.msg.nginx_missing_start"))
-                return
-            if not nginx.running():
-                nginx.start()
-                events.publish("SUCCESS", "nginx", i18n.tr("site.msg.nginx_started"))
-            started = cgi.sync_all()
-            if self.watchdog is not None:
-                self.watchdog.set_desired_running(True, reset=True)
-            msg = i18n.tr("home.msg.start_done", n=len(started))
-            events.publish("SUCCESS", "home", msg)
-            self._status(msg)
+            count = self._work_start_all()
         except Exception as exc:  # noqa: BLE001
-            msg = i18n.tr("home.msg.start_fail", err=exc)
-            events.publish("ERROR", "home", msg)
-            self._status(msg)
-        self.refresh()
+            self._fail_start_all(str(exc))
+            return
+        self._apply_start_all(count)
+
+    def _on_start_all(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.start_all"),
+            self._work_start_all,
+            apply=self._apply_start_all,
+            on_error=self._fail_start_all,
+            buttons=(self.start_all_btn, self.restart_all_btn),
+            detail=i18n.tr("busy.detail.stack"),
+        )
+
+    def _work_restart_all(self) -> int:
+        """线程安全：重载 Nginx + 重启全部 php-cgi；Nginx 未装返回 -1。"""
+        nginx, cgi = self.site_page.nginx, self.site_page.cgi
+        if not nginx.installed():
+            return -1
+        nginx.reload()
+        started = cgi.restart_all()
+        if self.watchdog is not None:
+            self.watchdog.set_desired_running(True, reset=True)
+        return len(started)
 
     def restart_services(self) -> tuple[bool, str]:
         """重载 Nginx + 重启全部 FastCGI 后端；返回 (是否成功, 提示文案)。"""
-        nginx, cgi = self.site_page.nginx, self.site_page.cgi
         try:
-            if not nginx.installed():
-                msg = i18n.tr("home.msg.nginx_missing_restart")
-                events.publish("WARN", "home", msg)
-                self._status(msg)
-                self.refresh()
-                return False, msg
-            nginx.reload()
-            started = cgi.restart_all()
-            if self.watchdog is not None:
-                self.watchdog.set_desired_running(True, reset=True)
-            msg = i18n.tr("home.msg.restart_done", n=len(started))
-            events.publish("SUCCESS", "home", msg)
-            self._status(msg)
-            self.refresh()
-            return True, msg
+            count = self._work_restart_all()
         except Exception as exc:  # noqa: BLE001
             msg = i18n.tr("home.msg.restart_fail", err=exc)
             events.publish("ERROR", "home", msg)
             self._status(msg)
             self.refresh()
             return False, msg
+        if count < 0:
+            msg = i18n.tr("home.msg.nginx_missing_restart")
+            events.publish("WARN", "home", msg)
+            self._status(msg)
+            self.refresh()
+            return False, msg
+        msg = i18n.tr("home.msg.restart_done", n=count)
+        events.publish("SUCCESS", "home", msg)
+        self._status(msg)
+        self.refresh()
+        return True, msg
 
     def _restart_all(self) -> None:
-        """稿面「一键重启」：重载 Nginx + 重启全部 FastCGI 后端。"""
+        """同步入口（内部调用 / 测试）。"""
         self.restart_services()
+
+    def _on_restart_all(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.restart_all"),
+            self._work_restart_all,
+            apply=self._apply_restart_all,
+            on_error=self._fail_restart_all,
+            buttons=(self.start_all_btn, self.restart_all_btn),
+            detail=i18n.tr("busy.detail.stack"),
+        )
+
+    def _apply_restart_all(self, payload: object) -> None:
+        count = int(payload) if isinstance(payload, int) else 0
+        if count < 0:
+            msg = i18n.tr("home.msg.nginx_missing_restart")
+            events.publish("WARN", "home", msg)
+        else:
+            msg = i18n.tr("home.msg.restart_done", n=count)
+            events.publish("SUCCESS", "home", msg)
+        self._status(msg)
+        self.refresh()
+
+    def _fail_restart_all(self, message: str) -> None:
+        msg = i18n.tr("home.msg.restart_fail", err=message)
+        events.publish("ERROR", "home", msg)
+        self._status(msg)
+        self.refresh()
+
+    # ---------- 其余按钮槽（短任务：先画 loading 再执行） ----------
+
+    def _on_toggle_nginx(self) -> None:
+        running = self.site_page.nginx.running()
+        self.busy_sync(
+            i18n.tr("busy.nginx_stop" if running else "busy.nginx_start"),
+            self._toggle_nginx,
+            buttons=(self.nginx_toggle,),
+        )
+
+    def _on_reload_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.nginx_reload"),
+            self._reload,
+            buttons=(self._site_reload_btn, self._nginx_reload_btn),
+        )
+
+    def _on_use_version(self, version: str) -> None:
+        self.busy_sync(
+            i18n.tr("busy.php_switch"),
+            lambda: self._use_version(version),
+        )
+
+    def _on_refresh(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.refresh"),
+            self._do_refresh,
+            buttons=(self.refresh_btn,),
+            overlay=False,
+        )
 
     def _do_refresh(self) -> None:
         events.publish("INFO", "home", i18n.tr("home.refresh_tip"))
@@ -440,7 +611,9 @@ class HomePage(QWidget):
                 line.addWidget(mono_chip(f":{cgi}"))
             if not is_active:
                 switch_btn = QPushButtonLink(i18n.tr("home.php_switch_to", version=version))
-                switch_btn.clicked.connect(lambda _checked=False, v=version: self._use_version(v))
+                switch_btn.clicked.connect(
+                    lambda _checked=False, v=version: self._on_use_version(v)
+                )
                 line.addWidget(switch_btn)
             row.setLayout(line)
             self.php_card.add_row(row)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from pathlib import Path
 
 if not getattr(sys, "frozen", False):  # 打包后的 exe 不需要 sys.path 处理
@@ -41,7 +42,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core import events, i18n, updater
+from core import events, firewall, i18n, updater
 from core.service_watchdog import ServiceWatchdog
 from core.version import APP_VERSION
 from gui import tray as tray_prefs
@@ -61,6 +62,12 @@ from gui.ui import dot, restyle
 class MainWindow(QMainWindow):
     _watchdog_events = pyqtSignal(object)
     _tray_restart_done = pyqtSignal(bool, str)
+    _firewall_missing = pyqtSignal(list)
+
+    # 启动静默期：窗口刚显示的这些秒内不弹托盘气泡，避免「一开就一堆小弹窗」
+    QUIET_SECONDS = 20.0
+    # 同一条通知在这个时间窗内不重复弹
+    NOTIFY_DEDUPE_SECONDS = 60.0
 
     def __init__(self) -> None:
         super().__init__()
@@ -71,6 +78,8 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._tray_hint_shown = False
         self._tray: TrayIcon | None = None
+        self._shown_at = time.monotonic()
+        self._notify_seen: dict[str, float] = {}
 
         self.php_page = PhpPage()
         self.site_page = SitePage(self.php_page.mgr)
@@ -172,15 +181,79 @@ class MainWindow(QMainWindow):
         self._tray_restart_busy = False
         self._watchdog_events.connect(self._on_watchdog_events)
         self._tray_restart_done.connect(self._on_tray_restart_done)
+        self._firewall_missing.connect(self._on_firewall_missing)
         self._watchdog_timer = QTimer(self)
         self._watchdog_timer.setInterval(4000)
         self._watchdog_timer.timeout.connect(self._run_watchdog_tick)
         self._watchdog_timer.start()
 
+    # ---------- 通知出口：启动静默 + 去重 ----------
+
+    def _notify(
+        self,
+        title: str,
+        body: str,
+        msecs: int = 5000,
+        *,
+        key: str | None = None,
+        startup: bool = False,
+    ) -> bool:
+        """托盘气泡的唯一出口。
+
+        - ``startup=True``（启动阶段自己产生的通知：上次更新结果、守护熔断）在静默期内不弹；
+        - 用户主动触发的通知（托盘重启、收起提示）不受静默期影响；
+        - 同一条内容 60 秒内不重复弹。
+
+        被抑制的通知不会丢，内容仍进事件流与状态栏，只是不再打断用户。
+        """
+        now = time.monotonic()
+        if startup and now - self._shown_at < self.QUIET_SECONDS:
+            self._suppressed_notify(title, body)
+            return False
+        dedupe_key = key or f"{title}|{body}"
+        last = self._notify_seen.get(dedupe_key)
+        if last is not None and now - last < self.NOTIFY_DEDUPE_SECONDS:
+            self._suppressed_notify(title, body)
+            return False
+        if self._tray is None:
+            self._suppressed_notify(title, body)
+            return False
+        self._notify_seen[dedupe_key] = now
+        self._tray.show_message(title, body, msecs)
+        return True
+
+    def _suppressed_notify(self, title: str, body: str) -> None:
+        text = f"{title}：{body}".replace("\n", " ")
+        events.publish("INFO", "app", text)
+        self.statusBar().showMessage(text, 8000)
+
+    # ---------- 防火墙预检（只读，不改系统） ----------
+
+    def _check_firewall_async(self) -> None:
+        """后台检测 nginx/php-cgi 是否已有放行规则；缺规则才点亮首页横幅。"""
+
+        def _work() -> None:
+            try:
+                targets = self.home_page.firewall_targets()
+                missing = [str(p) for p in firewall.missing_targets(targets)]
+            except Exception:  # noqa: BLE001 — 检测失败就不打扰用户
+                missing = []
+            self._firewall_missing.emit(missing)
+
+        threading.Thread(target=_work, name="lanstack-firewall", daemon=True).start()
+
+    def _on_firewall_missing(self, missing: list) -> None:
+        if not missing:
+            return
+        self.home_page.set_firewall_notice(True)
+        names = "、".join(sorted({Path(str(p)).name for p in missing}))
+        events.publish("WARN", "firewall", i18n.tr("firewall.event.missing", name=names))
+
     def _on_startup_update_timer(self) -> None:
         # 先处理上次自更新的遗留结果（失败走状态栏/托盘提示，不弹窗），再做常规检查更新
         self._report_pending_update_result()
         self._maybe_check_updates_on_startup()
+        self._check_firewall_async()
 
         events.publish("SYSTEM", "app", "岚栈 LanStack 已就绪 · 全局状态已同步")
 
@@ -283,9 +356,10 @@ class MainWindow(QMainWindow):
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         if notify and self._tray is not None and not self._tray_hint_shown:
             self._tray_hint_shown = True
-            self._tray.show_message(
+            self._notify(
                 i18n.tr("tray.app_name"),
                 i18n.tr("tray.hint_minimized"),
+                key="tray-hint",
             )
 
     def _hide_minimized_to_tray(self) -> None:
@@ -311,8 +385,14 @@ class MainWindow(QMainWindow):
     def _on_watchdog_events(self, evts) -> None:
         for ev in evts:
             events.publish(ev.level, "watchdog", ev.message)
-            if ev.tripped and self._tray is not None:
-                self._tray.show_message(i18n.tr("tray.app_name"), ev.message, 8000)
+            if ev.tripped:
+                self._notify(
+                    i18n.tr("tray.app_name"),
+                    ev.message,
+                    8000,
+                    key=f"watchdog:{ev.message}",
+                    startup=True,
+                )
         self._sync()
         self.home_page.refresh()
 
@@ -346,8 +426,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg, 6000)
         self.home_page.refresh()
         self._sync()
-        if self._tray is not None:
-            self._tray.show_message(i18n.tr("tray.app_name"), msg)
+        self._notify(i18n.tr("tray.app_name"), msg, key=f"tray-restart:{msg}")
 
     def quit_app(self) -> None:
         """真正退出应用（设置页「退出」与托盘菜单「退出」共用）。"""
@@ -492,10 +571,9 @@ class MainWindow(QMainWindow):
         else:
             body = i18n.tr("update.result.failed_body", version=version, detail=detail)
         title = i18n.tr("update.result.failed_title")
-        # 启动阶段不弹模态对话框打断用户：状态栏短暂提示 + 托盘气泡（托盘不可用时仅状态栏）
+        # 启动阶段不弹模态对话框打断用户：状态栏短暂提示 + 托盘气泡（静默期内只走状态栏/事件流）
         self.statusBar().showMessage(f"{title}：{body}".replace("\n", " "), 12000)
-        if self._tray is not None:
-            self._tray.show_message(title, body, 8000)
+        self._notify(title, body, 8000, key="update-result", startup=True)
 
     def _on_update_state(self, state: str, version: str, *, lang: str | None = None) -> None:
         self._update_sb_state = (state, version)
@@ -532,6 +610,7 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if not self._startup_update_scheduled:
             self._startup_update_scheduled = True
+            self._shown_at = time.monotonic()  # 静默期从窗口真正显示开始算
             self._startup_update_timer.start()
 
     def changeEvent(self, event) -> None:  # noqa: N802 — Qt 命名

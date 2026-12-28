@@ -32,6 +32,7 @@ from core import backup_manager, events, i18n, mcp_http, paths, updater
 from core.version import APP_VERSION
 from gui import appearance
 from gui import tray as tray_prefs
+from gui.busy import BusyPageMixin
 from gui.ui import (
     PageHeader,
     Switch,
@@ -119,7 +120,7 @@ def _card_shell(
     return card, layout, title_lbl, badge_lbl
 
 
-class SettingsPage(QWidget):
+class SettingsPage(BusyPageMixin, QWidget):
     """独立设置页签：外观显示、多语言（20 种常用语言）、数据备份迁移与应用控制。"""
 
     quit_requested = pyqtSignal()
@@ -287,7 +288,7 @@ class SettingsPage(QWidget):
         backup_row.setSpacing(6)
         self.export_btn = QPushButton(i18n.tr("settings.backup.export"))
         self.export_btn.setToolTip(i18n.tr("settings.backup.export_tip"))
-        self.export_btn.clicked.connect(self.export_config)
+        self.export_btn.clicked.connect(self._on_export_clicked)
         self.import_btn = primary(
             i18n.tr("settings.backup.import"),
             i18n.tr("settings.backup.import_tip"),
@@ -896,6 +897,15 @@ class SettingsPage(QWidget):
             idx = min(range(len(sizes)), key=lambda i: abs(sizes[i] - size)) + delta
         idx = max(0, min(len(sizes) - 1, idx))
         self.set_font_size(sizes[idx])
+
+    def _on_export_clicked(self) -> None:
+        """导出配置：选路径 + 打包，短任务走按钮内联 loading。"""
+        self.busy_sync(
+            i18n.tr("busy.backup_export"),
+            self.export_config,
+            buttons=(self.export_btn,),
+            overlay=False,
+        )
 
     def export_config(self) -> None:
         default_name = f"lanstack-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"

@@ -20,10 +20,11 @@ from PyQt6.QtWidgets import (
 
 from core import i18n
 from core.hosts_manager import HostsManager, is_local_domain
+from gui.busy import BusyPageMixin
 from gui.ui import PageHeader, badge, banner, card_panel, danger, primary
 
 
-class HostsPage(QWidget):
+class HostsPage(BusyPageMixin, QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.mgr = HostsManager()
@@ -43,12 +44,12 @@ class HostsPage(QWidget):
         self.raw.setFontFamily("Consolas")
 
         self._add_btn = primary(i18n.tr("hosts.add_btn"))
-        self._add_btn.clicked.connect(self.add)
+        self._add_btn.clicked.connect(self._on_add_clicked)
         self._refresh_btn = QPushButton(i18n.tr("common.refresh"))
         self._refresh_btn.clicked.connect(self.refresh)
         self._clear_btn = danger(i18n.tr("common.clear"))
         self._clear_btn.setToolTip(i18n.tr("hosts.clear_tip"))
-        self._clear_btn.clicked.connect(self.clear_all)
+        self._clear_btn.clicked.connect(self._on_clear_clicked)
 
         # 权限横幅：非管理员运行时写入 hosts 会失败（设计稿：横幅 + UAC 标记）
         self.permission_banner = banner(i18n.tr("hosts.perm_banner"), "warning")
@@ -161,6 +162,24 @@ class HostsPage(QWidget):
             self.table.setItem(
                 i, 2, QTableWidgetItem(i18n.tr("common.active" if ok else "common.other"))
             )
+
+    # ---------- 按钮槽（带 loading） ----------
+
+    def _on_add_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.hosts_write"),
+            self.add,
+            buttons=(self._add_btn,),
+            overlay=False,
+        )
+
+    def _on_clear_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.hosts_clear"),
+            self.clear_all,
+            buttons=(self._clear_btn,),
+            overlay=False,
+        )
 
     def add(self) -> None:
         try:

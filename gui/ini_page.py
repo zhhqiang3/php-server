@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 from core import i18n
 from core.ini_editor import COMMON_SETTINGS, EXTENSIONS, IniEditor, Setting
 from core.php_manager import PHPManager
+from gui.busy import BusyPageMixin
 from gui.ui import (
     PageHeader,
     Switch,
@@ -105,7 +106,7 @@ class _SearchBar(QWidget):
         self.on_search(self.edit.text(), nav)
 
 
-class IniPage(QWidget):
+class IniPage(BusyPageMixin, QWidget):
     """php.ini 配置页。默认不在主窗口里显示，由 PHP 列表的「查看配置」打开。"""
 
     closed = pyqtSignal()
@@ -232,7 +233,7 @@ class IniPage(QWidget):
             content_layout.addLayout(grid)
 
         self._save_common_btn = primary(i18n.tr("ini.save_common"))
-        self._save_common_btn.clicked.connect(self.save_common)
+        self._save_common_btn.clicked.connect(self._on_save_common_clicked)
         self._reset_common_btn = QPushButton(i18n.tr("ini.reset_file"))
         self._reset_common_btn.clicked.connect(self.refresh)
 
@@ -279,7 +280,7 @@ class IniPage(QWidget):
             form.addRow(name, row)
 
         self._save_ext_btn = primary(i18n.tr("ini.save_ext"))
-        self._save_ext_btn.clicked.connect(self.save_extensions)
+        self._save_ext_btn.clicked.connect(self._on_save_extensions_clicked)
 
         content = QWidget()
         content_layout = QVBoxLayout(content)
@@ -306,7 +307,7 @@ class IniPage(QWidget):
         self._raw_search = _SearchBar(i18n.tr("ini.raw_search"), self._search_raw)
 
         self._save_raw_btn = primary(i18n.tr("ini.save_raw"))
-        self._save_raw_btn.clicked.connect(self.save_raw)
+        self._save_raw_btn.clicked.connect(self._on_save_raw_clicked)
 
         buttons = QHBoxLayout()
         buttons.addWidget(self._save_raw_btn)
@@ -415,6 +416,30 @@ class IniPage(QWidget):
             sw.blockSignals(False)
 
     # ---------- 保存 ----------
+
+    def _on_save_common_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.ini_save"),
+            self.save_common,
+            buttons=(self._save_common_btn,),
+            overlay=False,
+        )
+
+    def _on_save_extensions_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.ini_save"),
+            self.save_extensions,
+            buttons=(self._save_ext_btn,),
+            overlay=False,
+        )
+
+    def _on_save_raw_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.ini_save"),
+            self.save_raw,
+            buttons=(self._save_raw_btn,),
+            overlay=False,
+        )
 
     def save_common(self) -> None:
         version = self.version.currentText()

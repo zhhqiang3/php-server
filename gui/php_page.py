@@ -31,6 +31,7 @@ from core.cgi_manager import CgiManager
 from core.ini_editor import EXTENSIONS, IniEditor
 from core.php_manager import PHPManager, _version_key
 from core.version_pruner import build_plan, prune
+from gui.busy import BusyPageMixin
 from gui.ui import (
     PageHeader,
     Switch,
@@ -45,7 +46,7 @@ from gui.ui import (
 from gui.widgets import DownloadBar, DownloadTask
 
 
-class PhpPage(QWidget):
+class PhpPage(BusyPageMixin, QWidget):
     changed = pyqtSignal()
     view_ini_requested = pyqtSignal(str)  # 请求打开某个版本的 php.ini 配置
     port_changed = pyqtSignal(str, int)  # (版本, 新端口)：通知其它页面刷新 upstream 展示
@@ -98,12 +99,12 @@ class PhpPage(QWidget):
 
         self._use_btn = QPushButton(i18n.tr("php.set_active"))
         self._use_btn.setToolTip(i18n.tr("php.set_active_tip"))
-        self._use_btn.clicked.connect(self.use)
+        self._use_btn.clicked.connect(self._on_use_clicked)
         self._ini_btn = primary(i18n.tr("php.edit_ini"), i18n.tr("php.edit_ini_tip"))
         self._ini_btn.clicked.connect(self.view_ini)
         self.remove_btn = danger(i18n.tr("common.delete"))
         self.remove_btn.setToolTip(i18n.tr("php.delete_tip"))
-        self.remove_btn.clicked.connect(self.remove)
+        self.remove_btn.clicked.connect(self._on_remove_clicked)
         # --- 版本操作 + 下载安装合并成一条紧凑控制条，给版本表留出高度 ---
         self.major = QComboBox()
         self._install_btn = QPushButton(i18n.tr("php.install_latest"))
@@ -111,7 +112,7 @@ class PhpPage(QWidget):
         self._install_btn.clicked.connect(self.install_latest)
         self.prune_btn = QPushButton(i18n.tr("php.prune"))
         self.prune_btn.setToolTip(i18n.tr("php.prune_tip"))
-        self.prune_btn.clicked.connect(self.prune_old_versions)
+        self.prune_btn.clicked.connect(self._on_prune_clicked)
         self.download = DownloadBar()
         self._major_lbl = QLabel(i18n.tr("php.major"))
         controls = QHBoxLayout()
@@ -145,10 +146,12 @@ class PhpPage(QWidget):
         self.port_edit.setToolTip(i18n.tr("php.port_tip"))
         self._port_apply_btn = QPushButton(i18n.tr("php.port_apply"))
         self._port_apply_btn.setToolTip(i18n.tr("php.port_apply_tip"))
-        self._port_apply_btn.clicked.connect(lambda _checked=False: self.change_port())
+        self._port_apply_btn.clicked.connect(lambda _checked=False: self._on_change_port_clicked())
         self._port_auto_btn = ghost(i18n.tr("php.port_auto"))
         self._port_auto_btn.setToolTip(i18n.tr("php.port_auto_tip"))
-        self._port_auto_btn.clicked.connect(lambda _checked=False: self.change_port(None))
+        self._port_auto_btn.clicked.connect(
+            lambda _checked=False: self._on_change_port_clicked(None)
+        )
         for w in (self._port_lbl, self.port_edit, self._port_apply_btn, self._port_auto_btn):
             info_row.addWidget(w)
         version_layout.addLayout(info_row)
@@ -234,7 +237,7 @@ class PhpPage(QWidget):
         self._discard_btn.clicked.connect(self.discard_changes)
         self.save_ext_btn = primary(i18n.tr("php.save_restart"))
         self.save_ext_btn.setToolTip(i18n.tr("php.save_restart_tip"))
-        self.save_ext_btn.clicked.connect(self.save_extensions)
+        self.save_ext_btn.clicked.connect(self._on_save_extensions_clicked)
 
         deps_card = card_panel()
         deps_layout = QVBoxLayout(deps_card)
@@ -541,6 +544,34 @@ class PhpPage(QWidget):
         self._load_detail()
         self._status(i18n.tr("php.msg.discarded"))
 
+    def _work_save_extensions(self, version: str, states: dict[str, bool]):
+        """线程安全：写 php.ini（失败抛异常）+ 重启 FastCGI（失败只带警告）。"""
+        backup = self.editor.set_extensions(version, states)
+        try:
+            restarted = self._cgi_manager().restart_all()
+        except Exception as exc:  # noqa: BLE001 — 配置已保存，重启失败单独提示
+            return backup, [], str(exc)
+        return backup, restarted, ""
+
+    def _apply_save_extensions(self, version: str, states: dict[str, bool], payload: object) -> None:
+        backup, restarted, warn = payload if isinstance(payload, tuple) else (None, [], "")
+        names = "、".join(sorted(states))
+        events.publish(
+            "SUCCESS", "php",
+            f"PHP {version} 扩展已保存（{names}）；备份 {backup.name if backup else '—'}",
+        )
+        if warn:
+            events.publish("WARN", "php", f"FastCGI 重启未完成：{warn}")
+        self._ext_dirty.clear()
+        self._load_detail()
+        msg = i18n.tr("php.msg.ext_saved", n=len(states), restarted=len(restarted))
+        self._status(msg)
+        events.publish("SUCCESS", "php", msg)
+
+    def _fail_save_extensions(self, version: str, message: str) -> None:
+        events.publish("ERROR", "php", f"保存 PHP {version} 扩展失败：{message}")
+        _err(self, i18n.tr("common.save_failed"), message)
+
     def save_extensions(self) -> None:
         """稿面「保存修改并重启 FastCGI」：一次写入 php.ini + 重启 php-cgi。"""
         version = self._selected()
@@ -552,26 +583,29 @@ class PhpPage(QWidget):
             return
         states = {name: self._ext_states[name] for name in self._ext_dirty}
         try:
-            backup = self.editor.set_extensions(version, states)
+            payload = self._work_save_extensions(version, states)
         except Exception as exc:  # noqa: BLE001
-            events.publish("ERROR", "php", f"保存 PHP {version} 扩展失败：{exc}")
-            _err(self, i18n.tr("common.save_failed"), exc)
+            self._fail_save_extensions(version, str(exc))
             return
-        names = "、".join(sorted(states))
-        events.publish(
-            "SUCCESS", "php",
-            f"PHP {version} 扩展已保存（{names}）；备份 {backup.name if backup else '—'}",
+        self._apply_save_extensions(version, states, payload)
+
+    def _on_save_extensions_clicked(self) -> None:
+        version = self._selected()
+        if not version:
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("php.msg.select_version"))
+            return
+        if not self._ext_dirty:
+            self._status(i18n.tr("common.no_changes"))
+            return
+        states = {name: self._ext_states[name] for name in self._ext_dirty}
+        self.busy_run(
+            i18n.tr("busy.php_ext_save"),
+            lambda: self._work_save_extensions(version, states),
+            apply=lambda payload: self._apply_save_extensions(version, states, payload),
+            on_error=lambda msg: self._fail_save_extensions(version, msg),
+            buttons=(self.save_ext_btn,),
+            detail=f"php {version}",
         )
-        restarted = []
-        try:
-            restarted = self._cgi_manager().restart_all()
-        except Exception as exc:  # noqa: BLE001 — 配置已保存，重启失败单独提示
-            events.publish("WARN", "php", f"FastCGI 重启未完成：{exc}")
-        self._ext_dirty.clear()
-        self._load_detail()
-        msg = i18n.tr("php.msg.ext_saved", n=len(states), restarted=len(restarted))
-        self._status(msg)
-        events.publish("SUCCESS", "php", msg)
 
     # ---------- 操作 ----------
 
@@ -593,6 +627,29 @@ class PhpPage(QWidget):
             return cgi
         return CgiManager()
 
+    def _work_change_port(self, version: str, port: int | None):
+        return self._cgi_manager().change_port(version, port)
+
+    def _apply_change_port(self, payload: object) -> None:
+        result = payload if isinstance(payload, dict) else {}
+        self.refresh()
+        self.changed.emit()
+        self.port_changed.emit(result.get("version", ""), int(result.get("new_port", 0)))
+        msg = i18n.tr(
+            "php.msg.port_changed",
+            version=result.get("version", ""),
+            old=result.get("old_port", ""),
+            new=result.get("new_port", ""),
+            sites=len(result.get("sites") or []),
+        )
+        self._status(msg)
+        events.publish("SUCCESS", "php", msg)
+
+    def _fail_change_port(self, version: str, message: str) -> None:
+        events.publish("ERROR", "php", f"PHP {version} 端口修改失败：{message}")
+        _err(self, i18n.tr("php.msg.port_fail"), message)
+        self._load_detail()
+
     def change_port(self, port: int | None = ...) -> None:
         """改当前版本 FastCGI 端口：核心层会同步 config.yaml、站点片段、Nginx 与 php-cgi。
 
@@ -609,24 +666,31 @@ class PhpPage(QWidget):
                 return
             port = int(raw)
         try:
-            result = self._cgi_manager().change_port(version, port)
+            result = self._work_change_port(version, port)
         except Exception as exc:  # noqa: BLE001
-            events.publish("ERROR", "php", f"PHP {version} 端口修改失败：{exc}")
-            _err(self, i18n.tr("php.msg.port_fail"), exc)
-            self._load_detail()
+            self._fail_change_port(version, str(exc))
             return
-        self.refresh()
-        self.changed.emit()
-        self.port_changed.emit(result["version"], result["new_port"])
-        msg = i18n.tr(
-            "php.msg.port_changed",
-            version=result["version"],
-            old=result["old_port"],
-            new=result["new_port"],
-            sites=len(result["sites"]),
+        self._apply_change_port(result)
+
+    def _on_change_port_clicked(self, port: int | None = ...) -> None:
+        version = self._selected()
+        if not version:
+            QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("php.msg.select_version"))
+            return
+        if port is ...:
+            raw = self.port_edit.text().strip()
+            if not raw.isdigit():
+                QMessageBox.warning(self, i18n.tr("common.tip"), i18n.tr("php.msg.port_invalid"))
+                return
+            port = int(raw)
+        self.busy_run(
+            i18n.tr("busy.php_port"),
+            lambda: self._work_change_port(version, port),
+            apply=self._apply_change_port,
+            on_error=lambda msg: self._fail_change_port(version, msg),
+            buttons=(self._port_apply_btn, self._port_auto_btn),
+            detail=f"php {version}",
         )
-        self._status(msg)
-        events.publish("SUCCESS", "php", msg)
 
     def _open_ini_for(self, version: str) -> None:
         self.view_ini_requested.emit(version)
@@ -667,6 +731,15 @@ class PhpPage(QWidget):
             return
         self.switch_to(version)
 
+    def _on_use_clicked(self) -> None:
+        """按钮槽：切换当前版本（短任务，按钮内联 loading）。"""
+        self.busy_sync(
+            i18n.tr("busy.php_switch"),
+            self.use,
+            buttons=(self._use_btn,),
+            overlay=False,
+        )
+
     def view_ini(self) -> None:
         """打开选中版本的 php.ini 配置页。"""
         version = self._selected()
@@ -675,30 +748,24 @@ class PhpPage(QWidget):
             return
         self.view_ini_requested.emit(version)
 
-    def remove(self) -> None:
-        version = self._selected()
-        if not version:
-            return
+    def _confirm_remove(self, version: str) -> bool:
         others = [v for v in self.mgr.installed() if v != version]
         tip = i18n.tr("php.msg.delete_confirm", version=version)
         if version == self.mgr.active():
             fallback = f"PHP {others[0]}" if others else i18n.tr("common.unselected")
             tip += i18n.tr("php.msg.delete_fallback", fallback=fallback)
-        if (
+        return (
             QMessageBox.question(self, i18n.tr("common.delete"), tip)
-            != QMessageBox.StandardButton.Yes
-        ):
-            return
-        try:
-            # GUI 侧先优雅停掉自己跟踪的进程，core.remove 再按目录兜底清孤儿
-            self._cgi_manager().stop_version(version)
-            stopped = self.mgr.remove(version)
-        except Exception as exc:  # noqa: BLE001
-            events.publish("ERROR", "php", f"删除 PHP {version} 失败：{exc}")
-            _err(self, i18n.tr("common.delete_failed"), exc)
-            # 目录可能只删了一部分，刷新列表避免继续显示已不存在的版本
-            self.refresh()
-            return
+            == QMessageBox.StandardButton.Yes
+        )
+
+    def _work_remove(self, version: str) -> list:
+        # GUI 侧先优雅停掉自己跟踪的进程，core.remove 再按目录兜底清孤儿
+        self._cgi_manager().stop_version(version)
+        return self.mgr.remove(version)
+
+    def _apply_remove(self, version: str, payload: object) -> None:
+        stopped = payload if isinstance(payload, list) else []
         self._modules_cache.pop(version, None)
         msg = i18n.tr("php.msg.deleted", version=version)
         if stopped:
@@ -708,14 +775,48 @@ class PhpPage(QWidget):
         self.changed.emit()
         self._status(msg)
 
-    def prune_old_versions(self) -> None:
-        """稿面外的运维规则：每个主版本只保留最新补丁版，旧版先继承再删。"""
+    def _fail_remove(self, version: str, message: str) -> None:
+        events.publish("ERROR", "php", f"删除 PHP {version} 失败：{message}")
+        _err(self, i18n.tr("common.delete_failed"), message)
+        # 目录可能只删了一部分，刷新列表避免继续显示已不存在的版本
+        self.refresh()
+
+    def remove(self) -> None:
+        version = self._selected()
+        if not version:
+            return
+        if not self._confirm_remove(version):
+            return
+        try:
+            stopped = self._work_remove(version)
+        except Exception as exc:  # noqa: BLE001
+            self._fail_remove(version, str(exc))
+            return
+        self._apply_remove(version, stopped)
+
+    def _on_remove_clicked(self) -> None:
+        version = self._selected()
+        if not version:
+            return
+        if not self._confirm_remove(version):
+            return
+        self.busy_run(
+            i18n.tr("busy.php_remove"),
+            lambda: self._work_remove(version),
+            apply=lambda payload: self._apply_remove(version, payload),
+            on_error=lambda msg: self._fail_remove(version, msg),
+            buttons=(self.remove_btn,),
+            detail=f"php {version}",
+        )
+
+    def _confirm_prune(self) -> bool:
+        """算出清理计划并让用户确认；没有可清理项或用户取消时返回 False。"""
         plan = [g for g in build_plan(self.mgr) if g["remove"]]
         if not plan:
             QMessageBox.information(
                 self, i18n.tr("php.msg.prune_title"), i18n.tr("php.msg.prune_none")
             )
-            return
+            return False
         lines = [
             i18n.tr(
                 "php.msg.prune_line",
@@ -726,12 +827,16 @@ class PhpPage(QWidget):
             for g in plan
         ]
         text = i18n.tr("php.msg.prune_confirm", lines="\n".join(lines))
-        if (
+        return (
             QMessageBox.question(self, i18n.tr("php.msg.prune_title"), text)
-            != QMessageBox.StandardButton.Yes
-        ):
-            return
-        reports = prune(php=self.mgr)
+            == QMessageBox.StandardButton.Yes
+        )
+
+    def _work_prune(self) -> list:
+        return prune(php=self.mgr)
+
+    def _apply_prune(self, payload: object) -> None:
+        reports = payload if isinstance(payload, list) else []
         for item in reports:
             if item["status"] == "已清理":
                 msg = f"PHP {item['old']} 已清理：配置与依赖已继承到 {item['new']}"
@@ -751,6 +856,23 @@ class PhpPage(QWidget):
         self.changed.emit()
         self._status(
             i18n.tr("php.msg.prune_done", n=len(done)) if done else i18n.tr("php.msg.prune_zero")
+        )
+
+    def prune_old_versions(self) -> None:
+        """稿面外的运维规则：每个主版本只保留最新补丁版，旧版先继承再删。"""
+        if not self._confirm_prune():
+            return
+        self._apply_prune(self._work_prune())
+
+    def _on_prune_clicked(self) -> None:
+        if not self._confirm_prune():
+            return
+        self.busy_run(
+            i18n.tr("busy.php_prune"),
+            self._work_prune,
+            apply=self._apply_prune,
+            err_title=i18n.tr("php.msg.prune_title"),
+            buttons=(self.prune_btn,),
         )
 
     def install_latest(self) -> None:

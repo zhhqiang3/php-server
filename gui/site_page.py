@@ -30,11 +30,12 @@ from core.hosts_manager import is_local_domain
 from core.nginx_manager import NginxManager
 from core.php_manager import PHPManager
 from core.site_manager import SiteManager, cgi_port_for
+from gui.busy import BusyPageMixin
 from gui.site_dialog import SiteDialog
 from gui.ui import PageHeader, badge, card_panel, danger, dot, primary
 
 
-class SitePage(QWidget):
+class SitePage(BusyPageMixin, QWidget):
     def __init__(self, php: PHPManager) -> None:
         super().__init__()
         self.php = php
@@ -59,7 +60,7 @@ class SitePage(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._load_selected)
-        self.table.doubleClicked.connect(self.edit)
+        self.table.doubleClicked.connect(self._on_edit_clicked)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText(i18n.tr("site.search_placeholder"))
@@ -68,11 +69,11 @@ class SitePage(QWidget):
         self.count_badge = badge(i18n.tr("home.sites_count", n=0), "gray")
 
         self._add_btn = primary(i18n.tr("home.add_site"))
-        self._add_btn.clicked.connect(self.add)
+        self._add_btn.clicked.connect(self._on_add_clicked)
         self._edit_btn = QPushButton(i18n.tr("common.edit"))
-        self._edit_btn.clicked.connect(self.edit)
+        self._edit_btn.clicked.connect(self._on_edit_clicked)
         self._del_btn = danger(i18n.tr("site.delete_selected"))
-        self._del_btn.clicked.connect(self.remove)
+        self._del_btn.clicked.connect(self._on_remove_clicked)
         self._open_btn = QPushButton(i18n.tr("common.open"))
         self._open_btn.setToolTip(i18n.tr("site.open_tip"))
         self._open_btn.clicked.connect(self.open_site)
@@ -137,11 +138,11 @@ class SitePage(QWidget):
         self.conf.setFontFamily("Consolas")
         self.conf.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
         self._save_conf_btn = primary(i18n.tr("site.save_conf"))
-        self._save_conf_btn.clicked.connect(self.save_conf)
+        self._save_conf_btn.clicked.connect(self._on_save_conf_clicked)
         self._reload_conf_btn = QPushButton(i18n.tr("site.reload_conf_file"))
         self._reload_conf_btn.clicked.connect(self._load_selected)
         self._test_btn = QPushButton(i18n.tr("site.test_nginx"))
-        self._test_btn.clicked.connect(self.test_config)
+        self._test_btn.clicked.connect(self._on_test_config_clicked)
 
         conf_buttons = QHBoxLayout()
         conf_buttons.setContentsMargins(10, 0, 10, 10)
@@ -161,9 +162,9 @@ class SitePage(QWidget):
 
         # --- 底部控制条：Nginx 与 php-cgi 的状态 + 启停 ---
         self.toggle_btn = primary(i18n.tr("site.start_nginx"))
-        self.toggle_btn.clicked.connect(self.toggle_nginx)
+        self.toggle_btn.clicked.connect(self._on_toggle_nginx_clicked)
         self._reload_btn = QPushButton(i18n.tr("common.reload_conf"))
-        self._reload_btn.clicked.connect(self.reload)
+        self._reload_btn.clicked.connect(self._on_reload_clicked)
         self.cgi_check = QCheckBox(i18n.tr("site.cgi_check"))
         self.cgi_check.setChecked(True)
         self.cgi_info = QLabel(i18n.tr("site.cgi_not_running"))
@@ -182,9 +183,9 @@ class SitePage(QWidget):
         cgi_group.addWidget(_group_label("php-cgi"))
         self._cgi_btns: list[tuple[str, QPushButton]] = []
         for tr_key, slot in (
-            ("common.start", self.start_cgi),
-            ("common.restart", self.restart_cgi),
-            ("common.stop", self.stop_cgi),
+            ("common.start", self._on_start_cgi_clicked),
+            ("common.restart", self._on_restart_cgi_clicked),
+            ("common.stop", self._on_stop_cgi_clicked),
         ):
             btn = QPushButton(i18n.tr(tr_key))
             btn.clicked.connect(slot)
@@ -496,37 +497,86 @@ class SitePage(QWidget):
 
     # ---------- Nginx / php-cgi ----------
 
-    def start(self) -> None:
+    def _status(self, text: str, timeout: int = 5000) -> None:
         try:
-            if self.cgi_check.isChecked():
-                # 上次会话遗留的 php-cgi 会占着端口，先清掉
-                self.cgi.cleanup_stale()
-                self.cgi.sync_all()
-            self.nginx.start()
-        except Exception as exc:  # noqa: BLE001
-            _err(self, i18n.tr("site.msg.start_fail"), exc)
-            self._update_cgi_info()
-            return
+            self.window().statusBar().showMessage(text, timeout)
+        except Exception:  # noqa: BLE001 — 独立页面没有状态栏时静默
+            pass
+
+    # 线程安全的 work（只碰进程/文件）与 UI 线程的 apply 分开写：
+    # 按钮走 busy_run（后台线程 + loading），同步方法保持原语义供内部/测试直接调用。
+
+    def _work_start(self, with_cgi: bool) -> None:
+        if with_cgi:
+            # 上次会话遗留的 php-cgi 会占着端口，先清掉
+            self.cgi.cleanup_stale()
+            self.cgi.sync_all()
+        self.nginx.start()
+
+    def _apply_start(self, _payload: object = None) -> None:
         self._update_cgi_info()
         self._sync_toggle_btn()
-        self.window().statusBar().showMessage(i18n.tr("site.msg.nginx_started"), 5000)
+        self._status(i18n.tr("site.msg.nginx_started"))
+
+    def _fail_start(self, message: str) -> None:
+        _err(self, i18n.tr("site.msg.start_fail"), message)
+        self._update_cgi_info()
+
+    def start(self) -> None:
+        try:
+            self._work_start(self.cgi_check.isChecked())
+        except Exception as exc:  # noqa: BLE001
+            self._fail_start(str(exc))
+            return
+        self._apply_start()
+
+    def _work_stop(self) -> None:
+        self.nginx.stop()
+        self.cgi.stop_all()
+
+    def _apply_stop(self, _payload: object = None) -> None:
+        self._update_cgi_info()
+        self._sync_toggle_btn()
+
+    def _fail_stop(self, message: str) -> None:
+        _err(self, i18n.tr("site.msg.stop_fail"), message)
+        self._apply_stop()
 
     def stop(self) -> None:
         try:
-            self.nginx.stop()
-            self.cgi.stop_all()
+            self._work_stop()
         except Exception as exc:  # noqa: BLE001
             _err(self, i18n.tr("site.msg.stop_fail"), exc)
-        self._update_cgi_info()
-        self._sync_toggle_btn()
+        self._apply_stop()
 
     def toggle_nginx(self) -> None:
         """启动/停止共用一个按钮，按当前状态切换。"""
         if self.nginx.running():
             self.stop()
-            self.window().statusBar().showMessage(i18n.tr("site.msg.nginx_stopped"), 5000)
+            self._status(i18n.tr("site.msg.nginx_stopped"))
         else:
             self.start()
+
+    def _on_toggle_nginx_clicked(self) -> None:
+        if self.nginx.running():
+            self.busy_run(
+                i18n.tr("busy.nginx_stop"),
+                self._work_stop,
+                apply=self._apply_stop,
+                on_error=self._fail_stop,
+                buttons=(self.toggle_btn,),
+                detail=i18n.tr("busy.detail.stack"),
+            )
+            return
+        with_cgi = self.cgi_check.isChecked()
+        self.busy_run(
+            i18n.tr("busy.nginx_start"),
+            lambda: self._work_start(with_cgi),
+            apply=self._apply_start,
+            on_error=self._fail_start,
+            buttons=(self.toggle_btn,),
+            detail=i18n.tr("busy.detail.stack"),
+        )
 
     def _sync_toggle_btn(self) -> None:
         """按 Nginx 运行状态切换按钮文案与样式。"""
@@ -542,26 +592,61 @@ class SitePage(QWidget):
             dot_widget.setProperty("kind", "green" if running else "gray")
             restyle(dot_widget)
 
+    def _work_reload(self, with_cgi: bool) -> None:
+        self.nginx.reload()
+        if with_cgi:
+            # 配置可能变了，php-cgi 也要跟着对齐（换版本时旧进程要停）
+            self.cgi.sync_all()
+
+    def _apply_reload(self, _payload: object = None) -> None:
+        self._update_cgi_info()
+        self._status(i18n.tr("site.msg.reloaded"))
+
+    def _fail_reload(self, message: str) -> None:
+        _err(self, i18n.tr("site.msg.reload_fail"), message)
+
     def reload(self) -> None:
         try:
-            self.nginx.reload()
-            if self.cgi_check.isChecked():
-                # 配置可能变了，php-cgi 也要跟着对齐（换版本时旧进程要停）
-                self.cgi.sync_all()
+            self._work_reload(self.cgi_check.isChecked())
         except Exception as exc:  # noqa: BLE001
-            _err(self, i18n.tr("site.msg.reload_fail"), exc)
+            self._fail_reload(str(exc))
             return
-        self._update_cgi_info()
-        self.window().statusBar().showMessage(i18n.tr("site.msg.reloaded"), 5000)
+        self._apply_reload()
+
+    def _on_reload_clicked(self) -> None:
+        with_cgi = self.cgi_check.isChecked()
+        self.busy_run(
+            i18n.tr("busy.nginx_reload"),
+            lambda: self._work_reload(with_cgi),
+            apply=self._apply_reload,
+            on_error=self._fail_reload,
+            buttons=(self._reload_btn,),
+        )
+
+    def _work_test_config(self) -> str:
+        return self.nginx.test_config()
+
+    def _apply_test_config(self, payload: object) -> None:
+        output = str(payload) if payload else ""
+        QMessageBox.information(
+            self, i18n.tr("site.msg.conf_ok"), output or i18n.tr("site.msg.nginx_t_ok")
+        )
 
     def test_config(self) -> None:
         try:
-            output = self.nginx.test_config()
+            output = self._work_test_config()
         except Exception as exc:  # noqa: BLE001
             _err(self, i18n.tr("site.msg.conf_invalid"), exc)
             return
-        QMessageBox.information(
-            self, i18n.tr("site.msg.conf_ok"), output or i18n.tr("site.msg.nginx_t_ok")
+        self._apply_test_config(output)
+
+    def _on_test_config_clicked(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.nginx_test"),
+            self._work_test_config,
+            apply=self._apply_test_config,
+            err_title=i18n.tr("site.msg.conf_invalid"),
+            buttons=(self._test_btn,),
         )
 
     def _update_cgi_info(self) -> None:
@@ -580,37 +665,118 @@ class SitePage(QWidget):
 
     # ---------- php-cgi 单独控制 ----------
 
+    def _work_restart_cgi(self) -> list:
+        return self.cgi.restart_all()
+
+    def _apply_restart_cgi(self, payload: object) -> None:
+        started = payload if isinstance(payload, list) else []
+        self._update_cgi_info()
+        detail = (
+            "，".join(f"{v} :{p}" for v, p in started) if started else i18n.tr("site.msg.no_sites")
+        )
+        self._status(i18n.tr("site.msg.cgi_restarted", detail=detail))
+
+    def _fail_restart_cgi(self, message: str) -> None:
+        _err(self, i18n.tr("site.msg.cgi_restart_fail"), message)
+        self._update_cgi_info()
+
     def restart_cgi(self) -> None:
         """重启 php-cgi：按当前站点的 PHP 版本重新拉起各端口。"""
         try:
-            started = self.cgi.restart_all()
+            started = self._work_restart_cgi()
         except Exception as exc:  # noqa: BLE001
-            _err(self, i18n.tr("site.msg.cgi_restart_fail"), exc)
-            self._update_cgi_info()
+            self._fail_restart_cgi(str(exc))
             return
+        self._apply_restart_cgi(started)
+
+    def _work_start_cgi(self) -> list:
+        self.cgi.cleanup_stale()
+        return self.cgi.sync_all()
+
+    def _apply_start_cgi(self, payload: object) -> None:
+        started = payload if isinstance(payload, list) else []
         self._update_cgi_info()
-        detail = "，".join(f"{v} :{p}" for v, p in started) if started else i18n.tr("site.msg.no_sites")
-        self.window().statusBar().showMessage(i18n.tr("site.msg.cgi_restarted", detail=detail), 5000)
+        detail = (
+            "，".join(f"{v} :{p}" for v, p in started) if started else i18n.tr("site.msg.no_sites")
+        )
+        self._status(i18n.tr("site.msg.cgi_started", detail=detail))
+
+    def _fail_start_cgi(self, message: str) -> None:
+        _err(self, i18n.tr("site.msg.cgi_start_fail"), message)
+        self._update_cgi_info()
 
     def start_cgi(self) -> None:
         try:
-            self.cgi.cleanup_stale()
-            started = self.cgi.sync_all()
+            started = self._work_start_cgi()
         except Exception as exc:  # noqa: BLE001
-            _err(self, i18n.tr("site.msg.cgi_start_fail"), exc)
-            self._update_cgi_info()
+            self._fail_start_cgi(str(exc))
             return
+        self._apply_start_cgi(started)
+
+    def _work_stop_cgi(self) -> None:
+        self.cgi.stop_all()
+
+    def _apply_stop_cgi(self, _payload: object = None) -> None:
         self._update_cgi_info()
-        detail = "，".join(f"{v} :{p}" for v, p in started) if started else i18n.tr("site.msg.no_sites")
-        self.window().statusBar().showMessage(i18n.tr("site.msg.cgi_started", detail=detail), 5000)
+        self._status(i18n.tr("site.msg.cgi_stopped"))
+
+    def _fail_stop_cgi(self, message: str) -> None:
+        _err(self, i18n.tr("site.msg.cgi_stop_fail"), message)
+        self._update_cgi_info()
 
     def stop_cgi(self) -> None:
         try:
-            self.cgi.stop_all()
+            self._work_stop_cgi()
         except Exception as exc:  # noqa: BLE001
             _err(self, i18n.tr("site.msg.cgi_stop_fail"), exc)
         self._update_cgi_info()
-        self.window().statusBar().showMessage(i18n.tr("site.msg.cgi_stopped"), 5000)
+        self._status(i18n.tr("site.msg.cgi_stopped"))
+
+    def _on_start_cgi_clicked(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.cgi_start"),
+            self._work_start_cgi,
+            apply=self._apply_start_cgi,
+            on_error=self._fail_start_cgi,
+            buttons=tuple(btn for _key, btn in self._cgi_btns),
+        )
+
+    def _on_restart_cgi_clicked(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.cgi_restart"),
+            self._work_restart_cgi,
+            apply=self._apply_restart_cgi,
+            on_error=self._fail_restart_cgi,
+            buttons=tuple(btn for _key, btn in self._cgi_btns),
+        )
+
+    def _on_stop_cgi_clicked(self) -> None:
+        self.busy_run(
+            i18n.tr("busy.cgi_stop"),
+            self._work_stop_cgi,
+            apply=self._apply_stop_cgi,
+            on_error=self._fail_stop_cgi,
+            buttons=tuple(btn for _key, btn in self._cgi_btns),
+        )
+
+    # ---------- 站点增删改 / 保存配置的按钮槽（带 loading） ----------
+
+    def _on_add_clicked(self) -> None:
+        self.busy_sync(i18n.tr("busy.site_apply"), self.add, buttons=(self._add_btn,))
+
+    def _on_edit_clicked(self, *_args) -> None:
+        self.busy_sync(i18n.tr("busy.site_apply"), self.edit, buttons=(self._edit_btn,))
+
+    def _on_remove_clicked(self) -> None:
+        self.busy_sync(i18n.tr("busy.site_apply"), self.remove, buttons=(self._del_btn,))
+
+    def _on_save_conf_clicked(self) -> None:
+        self.busy_sync(
+            i18n.tr("busy.site_save_conf"),
+            self.save_conf,
+            buttons=(self._save_conf_btn,),
+            overlay=False,
+        )
 
 
 def _group_label(text: str) -> QLabel:

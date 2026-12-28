@@ -1,4 +1,4 @@
-"""日志页 GUI：扫描、读取、复制、清空。"""
+"""日志页 GUI：扫描、读取、复制、清空、刷新间隔持久化。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import pytest
 pytest.importorskip("PyQt6")
 
 from core.log_manager import LogFile, nginx_logs, php_log_hint, php_logs  # noqa: E402
-from gui.log_page import LogPage  # noqa: E402
+from core.paths import load_config, save_config  # noqa: E402
+from gui.log_page import DEFAULT_INTERVAL, LogPage  # noqa: E402
 
 
 @pytest.fixture()
@@ -84,3 +85,45 @@ def test_clear_log_empties_file(qapp, sandbox, fake_php, page, tmp_path):
     page.source.setCurrentIndex(0)
     page.clear_log()
     assert err.stat().st_size == 0
+
+
+# ---------- 自动刷新间隔：默认 15 秒，改动写入配置缓存 ----------
+
+
+def test_default_interval_is_15_seconds(qapp, sandbox, fake_php, page):
+    assert DEFAULT_INTERVAL == 15
+    assert page.interval.value() == 15
+
+
+def test_interval_change_is_written_to_config(qapp, sandbox, fake_php, page):
+    page.interval.setValue(30)
+    assert load_config()["ui"]["log_refresh_interval"] == 30
+    assert "30" in page.hint.text()
+
+
+def test_interval_restored_from_config(qapp, sandbox, fake_php):
+    save_config({"ui": {"log_refresh_interval": 42}})
+    page = LogPage()
+    assert page.interval.value() == 42
+
+
+def test_invalid_interval_falls_back_to_default(qapp, sandbox, fake_php):
+    save_config({"ui": {"log_refresh_interval": "abc"}})
+    page = LogPage()
+    assert page.interval.value() == DEFAULT_INTERVAL
+
+
+def test_interval_clamped_to_range(qapp, sandbox, fake_php):
+    save_config({"ui": {"log_refresh_interval": 9999}})
+    page = LogPage()
+    assert page.interval.value() == page.interval.maximum()
+
+
+def test_timer_idle_while_page_hidden(qapp, sandbox, fake_php, page):
+    """日志页藏在后台标签时不轮询，显示出来才开始按间隔刷新。"""
+    assert page.timer.isActive() is False
+    page.show()
+    assert page.timer.isActive() is True
+    assert page.timer.interval() == page.interval.value() * 1000
+    page.hide()
+    assert page.timer.isActive() is False
