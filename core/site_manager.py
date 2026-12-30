@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 from core.paths import load_config, resolve
@@ -12,6 +13,22 @@ from core.php_manager import PHPManager, _default_cgi_port
 
 _SERVER_RE = re.compile(r"^\s*server\s*\{", re.MULTILINE)
 _FASTCGI_PORT_RE = re.compile(r"(\bfastcgi_pass\s+[^\s;]*:)(\d+)(\s*;)", re.IGNORECASE)
+
+# 站点时间戳统一用本地时间字符串：字段定长、可直接按字符串排序，也方便界面展示
+STAMP_FMT = "%Y-%m-%d %H:%M:%S"
+
+
+def now_stamp() -> str:
+    """当前本地时间戳（YYYY-MM-DD HH:MM:SS）。"""
+    return datetime.now().strftime(STAMP_FMT)
+
+
+def _file_stamp(path: Path) -> str:
+    """老站点没有 created_at 时，用 site.json 的修改时间兜底。"""
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).strftime(STAMP_FMT)
+    except OSError:
+        return ""
 
 
 class SiteManager:
@@ -34,10 +51,34 @@ class SiteManager:
             meta = p / "site.json"
             if meta.exists():
                 try:
-                    sites.append(json.loads(meta.read_text(encoding="utf-8")))
+                    site = json.loads(meta.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
+                if not site.get("created_at"):
+                    # 兼容旧版 site.json：按元数据文件时间补一个创建时间（下次保存元数据时落盘）
+                    site["created_at"] = _file_stamp(meta)
+                sites.append(site)
         return sites
+
+    def touch(self, name: str, when: str | None = None) -> dict | None:
+        """记录站点最近一次被使用的时间；站点不存在返回 None。"""
+        site = self.get(name)
+        if site is None:
+            return None
+        site["last_used_at"] = when or now_stamp()
+        self._save_meta(name, site)
+        return site
+
+    def recent_sites(self, limit: int | None = None) -> list[dict]:
+        """按「最近使用」排序的站点：用过的按 last_used_at，没用过的按创建时间。
+        同一时间按名称稳定排序；limit 为 None 返回全部。
+        """
+        sites = sorted(self.list_sites(), key=lambda s: str(s.get("name", "")))
+        sites.sort(
+            key=lambda s: str(s.get("last_used_at") or s.get("created_at") or ""),
+            reverse=True,
+        )
+        return sites[:limit] if limit is not None else sites
 
     def get(self, name: str) -> dict | None:
         return next((s for s in self.list_sites() if s["name"] == name), None)
@@ -77,6 +118,7 @@ class SiteManager:
             "port": int(port),
             "root": str(root_path),
             "php": php_version,
+            "created_at": now_stamp(),
         }
         folder.mkdir(parents=True, exist_ok=True)
         self._save_meta(name, site)
@@ -246,7 +288,7 @@ http {{
     default_type application/octet-stream;
     sendfile on;
     access_log logs/access.log;
-
+{self._server_names_hash_block()}
 {includes}
 }}
 """
@@ -255,6 +297,24 @@ http {{
             f.write(text)
         (self.nginx_dir / "logs").mkdir(parents=True, exist_ok=True)
         return path
+
+    def _server_names_hash_block(self) -> str:
+        """域名越长/越多，nginx 默认 32 字节的 server_names_hash 会建不起来。
+
+        实测 nginx 1.31 在 31 字节的域名上就报 "should increase
+        server_names_hash_bucket_size: 32"，所以只要域名超过 16 字节就按最长域名
+        推一个够用的桶大小（2 的幂，最小 64）；短域名保持默认，不加多余设置。
+        """
+        longest = max(
+            (len(n) for s in self.list_sites() for n in str(s.get("host") or "").split()),
+            default=0,
+        )
+        if longest <= 16:
+            return ""
+        size = 64
+        while size <= longest:
+            size *= 2
+        return f"\n    server_names_hash_bucket_size {size};"
 
     def next_port(self) -> int:
         used = {int(s["port"]) for s in self.list_sites()}

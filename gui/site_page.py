@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -34,6 +35,29 @@ from gui.busy import BusyPageMixin
 from gui.site_dialog import SiteDialog
 from gui.ui import PageHeader, badge, card_panel, danger, dot, primary
 
+# 列表列号（表头点击排序用）
+COL_NAME = 0
+COL_CREATED = 6
+ARROW_ASC = " ▲"
+ARROW_DESC = " ▼"
+
+
+def _version_key(text: str) -> tuple[int, ...]:
+    """PHP 版本号按数字段比较：8.4.27 > 8.3.36。非数字段按 0 兜底。"""
+    parts = []
+    for chunk in str(text or "").split("."):
+        try:
+            parts.append(int(chunk))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+
+
+# 表格里的创建时间只显示到分钟，完整秒数在右侧详情里看
+def _short_stamp(value: object) -> str:
+    text = str(value or "")
+    return text[:16] if len(text) >= 16 else text
+
 
 class SitePage(BusyPageMixin, QWidget):
     def __init__(self, php: PHPManager) -> None:
@@ -43,22 +67,23 @@ class SitePage(BusyPageMixin, QWidget):
         self.nginx = NginxManager()
         self.cgi = CgiManager()
 
-        # --- 站点列表（设计稿：搜索框 + 计数徽标 + 6 列表格） ---
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(
-            [
-                i18n.tr("site.col.name"),
-                i18n.tr("site.col.host"),
-                i18n.tr("site.col.port"),
-                i18n.tr("site.col.php"),
-                i18n.tr("site.col.status"),
-                i18n.tr("site.col.fastcgi"),
-            ]
-        )
+        # --- 站点列表（设计稿：搜索框 + 计数徽标 + 7 列表格，点击表头排序） ---
+        self._sort_col = COL_NAME
+        self._sort_desc = False
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(self._header_labels())
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        # 前 6 列按内容收紧，最后的「创建时间」吃剩余宽度，7 列在默认窗口宽度下不用横向滚动
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(True)
+        for col in range(6):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        header.setSectionsClickable(True)
+        header.setToolTip(i18n.tr("site.sort_tip"))
+        header.sectionClicked.connect(self._on_header_clicked)
         self.table.itemSelectionChanged.connect(self._load_selected)
         self.table.doubleClicked.connect(self._on_edit_clicked)
 
@@ -118,6 +143,7 @@ class SitePage(BusyPageMixin, QWidget):
             ("port", "site.detail.port"),
             ("root", "site.detail.root"),
             ("php", "site.detail.php"),
+            ("created_at", "site.detail.created_at"),
             ("cgi", "site.detail.cgi"),
         ):
             lbl = QLabel(i18n.tr(tr_key))
@@ -207,7 +233,7 @@ class SitePage(BusyPageMixin, QWidget):
         split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(left_card)
         split.addWidget(conf_box)
-        split.setSizes([520, 460])
+        split.setSizes([560, 420])
 
         # 标题栏右侧放「新增站点」，列表下方留行内操作
         self.header = PageHeader(i18n.tr("site.title"), i18n.tr("site.subtitle"))
@@ -221,19 +247,31 @@ class SitePage(BusyPageMixin, QWidget):
         layout.addWidget(control_bar)
         self.refresh()
 
+    @staticmethod
+    def _column_labels() -> list[str]:
+        return [
+            i18n.tr("site.col.name"),
+            i18n.tr("site.col.host"),
+            i18n.tr("site.col.port"),
+            i18n.tr("site.col.php"),
+            i18n.tr("site.col.status"),
+            i18n.tr("site.col.fastcgi"),
+            i18n.tr("site.col.created_at"),
+        ]
+
+    def _header_labels(self) -> list[str]:
+        """表头文案：当前排序列后面带 ▲（升序）/ ▼（降序）指示。"""
+        labels = self._column_labels()
+        col = int(getattr(self, "_sort_col", COL_NAME))
+        if 0 <= col < len(labels):
+            labels[col] += ARROW_DESC if getattr(self, "_sort_desc", False) else ARROW_ASC
+        return labels
+
     def retranslate(self) -> None:
         self.header.title.setText(i18n.tr("site.title"))
         self.header.set_subtitle(i18n.tr("site.subtitle"))
-        self.table.setHorizontalHeaderLabels(
-            [
-                i18n.tr("site.col.name"),
-                i18n.tr("site.col.host"),
-                i18n.tr("site.col.port"),
-                i18n.tr("site.col.php"),
-                i18n.tr("site.col.status"),
-                i18n.tr("site.col.fastcgi"),
-            ]
-        )
+        self.table.setHorizontalHeaderLabels(self._header_labels())
+        self.table.horizontalHeader().setToolTip(i18n.tr("site.sort_tip"))
         self.search.setPlaceholderText(i18n.tr("site.search_placeholder"))
         self._add_btn.setText(i18n.tr("home.add_site"))
         self._edit_btn.setText(i18n.tr("common.edit"))
@@ -256,6 +294,40 @@ class SitePage(BusyPageMixin, QWidget):
 
     # ---------- 列表 ----------
 
+    def _on_header_clicked(self, col: int) -> None:
+        """点击表头排序：同列再点切换升/降序，点新列默认升序（创建时间默认新→旧）。"""
+        if col < 0 or col >= self.table.columnCount():
+            return
+        if col == int(getattr(self, "_sort_col", COL_NAME)):
+            self._sort_desc = not bool(getattr(self, "_sort_desc", False))
+        else:
+            self._sort_col = col
+            self._sort_desc = col == COL_CREATED
+        self.table.setHorizontalHeaderLabels(self._header_labels())
+        self.refresh()
+
+    def _sorted(self, rows: list[dict]) -> list[dict]:
+        """按当前排序列/方向重排站点；名称先排一遍作为稳定兜底。"""
+        col = int(getattr(self, "_sort_col", COL_NAME))
+        desc = bool(getattr(self, "_sort_desc", False))
+        ordered = sorted(rows, key=lambda s: str(s.get("name", "")))
+        if col == 1:
+            ordered.sort(key=lambda s: str(s.get("host", "")).lower())
+        elif col == 2:
+            ordered.sort(key=lambda s: int(s.get("port") or 0))
+        elif col == 3:
+            ordered.sort(key=lambda s: _version_key(str(s.get("php") or "")))
+        elif col == 4:
+            # 状态列整表一致（Nginx 全局），排序无实际意义，仅保留表头指示
+            pass
+        elif col == 5:
+            ordered.sort(key=lambda s: int(cgi_port_for(s, self.php)))
+        elif col == COL_CREATED:
+            ordered.sort(key=lambda s: str(s.get("created_at") or ""))
+        if desc:
+            ordered.reverse()
+        return ordered
+
     def refresh(self) -> None:
         selected = self._selected_name()
         needle = self.search.text().strip().lower() if hasattr(self, "search") else ""
@@ -268,6 +340,7 @@ class SitePage(BusyPageMixin, QWidget):
                 or needle in str(s.get("host", "")).lower()
                 or needle in str(s.get("port", "")).lower()
             ]
+        rows = self._sorted(rows)
         self.count_badge.setText(i18n.tr("home.sites_count", n=len(rows)))
         running = self.nginx.running()
         self.table.setRowCount(len(rows))
@@ -279,9 +352,13 @@ class SitePage(BusyPageMixin, QWidget):
                 site.get("php", ""),
                 i18n.tr("common.running" if running else "common.stopped"),
                 f"127.0.0.1:{cgi_port_for(site, self.php)}",
+                _short_stamp(site.get("created_at")),
             ]
             for col, value in enumerate(values):
-                self.table.setItem(i, col, QTableWidgetItem(value))
+                item = QTableWidgetItem(value)
+                if col == 6:
+                    item.setToolTip(str(site.get("created_at") or ""))
+                self.table.setItem(i, col, item)
 
         names = [s["name"] for s in rows]
         if selected in names:
@@ -322,6 +399,9 @@ class SitePage(BusyPageMixin, QWidget):
         self.detail_rows["port"].setText(f"{site.get('port', '')} (HTTP)")
         self.detail_rows["root"].setText(str(site.get("root", "")))
         self.detail_rows["php"].setText(f"{site.get('php', '')} (CLI / FPM)")
+        created_row = self.detail_rows.get("created_at")
+        if created_row is not None:
+            created_row.setText(str(site.get("created_at") or "—"))
         self.detail_rows["cgi"].setText(str(cgi_port))
         self.detail_badge.setText(i18n.tr("common.running" if running else "common.stopped"))
         self.detail_badge.setProperty("kind", "green" if running else "gray")
@@ -338,10 +418,16 @@ class SitePage(BusyPageMixin, QWidget):
             return
         self.refresh()
         site = dlg.result_site
-        names = [s["name"] for s in self.sites.list_sites()]
-        if site["name"] in names:
-            self.table.selectRow(names.index(site["name"]))
+        # 按当前排序后的表格选中新增站点（不能拿默认名称序的下标直接套）
+        self._select_by_name(site["name"])
         self._apply_changes(i18n.tr("site.msg.added", name=site["name"]))
+
+    def _select_by_name(self, name: str) -> None:
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None and item.text() == name:
+                self.table.selectRow(row)
+                return
 
     def edit(self) -> None:
         name = self._selected_name()
@@ -361,6 +447,7 @@ class SitePage(BusyPageMixin, QWidget):
             or old.get("php") != site.get("php")
         ):
             self._sync_conf_fields(name)
+        self.sites.touch(name)  # 编辑视为使用，刷新「最近使用」排序
         self.refresh()
         self._apply_changes(i18n.tr("site.msg.updated"))
 
@@ -476,6 +563,20 @@ class SitePage(BusyPageMixin, QWidget):
         if site is None:
             QMessageBox.information(self, i18n.tr("common.tip"), i18n.tr("site.msg.select_open"))
             return
+        if self._open_site(site):
+            self.refresh()
+
+    def open_site_by_name(self, name: str) -> bool:
+        """按站点名用浏览器打开（首页站点卡用），同样记为最近使用。"""
+        site = self.sites.get(name)
+        if site is None:
+            return False
+        ok = self._open_site(site)
+        if ok:
+            self.refresh()
+        return ok
+
+    def _open_site(self, site: dict) -> bool:
         host = str(site.get("host") or "127.0.0.1").strip()
         port = int(site.get("port") or 80)
         url = f"http://{host}:{port}/"
@@ -483,8 +584,10 @@ class SitePage(BusyPageMixin, QWidget):
             webbrowser.open(url)
         except Exception as exc:  # noqa: BLE001
             _err(self, i18n.tr("site.msg.open_fail"), exc)
-            return
-        self.window().statusBar().showMessage(i18n.tr("site.msg.opened", url=url), 5000)
+            return False
+        self.sites.touch(site.get("name", ""))
+        self._status(i18n.tr("site.msg.opened", url=url))
+        return True
 
     def save_conf(self) -> None:
         name = self._selected_name()
@@ -493,6 +596,7 @@ class SitePage(BusyPageMixin, QWidget):
             return
         self.sites.write_conf(name, self.conf.toPlainText())
         self.sites.write_nginx_conf()
+        self.sites.touch(name)  # 改配置也算使用
         self.window().statusBar().showMessage(i18n.tr("site.msg.conf_saved"), 5000)
 
     # ---------- Nginx / php-cgi ----------

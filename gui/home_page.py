@@ -9,7 +9,6 @@ PID 12480 等示意值一律换成 core.system_metrics 的真实采集，取不�
 from __future__ import annotations
 
 import os
-import webbrowser
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
@@ -39,6 +38,12 @@ from gui.ui import (
     row_card,
     section_title,
 )
+
+
+def _short_when(value: str) -> str:
+    """「YYYY-MM-DD HH:MM:SS」→「MM-DD HH:MM」，卡片行里不占太多宽度。"""
+    text = str(value or "")
+    return text[5:16] if len(text) >= 16 else text
 
 
 class HomePage(BusyPageMixin, QWidget):
@@ -222,6 +227,11 @@ class HomePage(BusyPageMixin, QWidget):
 
     def _add_site(self) -> None:
         self.site_page.add()
+        self.refresh()
+
+    def _open_site_link(self, name: str) -> None:
+        """首页站点行的 ↗：走站点页统一打开并记为最近使用，随后刷新卡片顺序。"""
+        self.site_page.open_site_by_name(name)
         self.refresh()
 
     def _reload(self) -> None:
@@ -514,17 +524,27 @@ class HomePage(BusyPageMixin, QWidget):
         self._svc_badge.setProperty("kind", "green" if ready else "gray")
         restyle(self._svc_badge)
 
-        # ---- 站点卡 ----
+        # ---- 站点卡：只列最近使用的 3 个（用过的按最近使用，没用过的按创建时间）----
         self.site_card.clear_rows()
-        for site in sites[:3]:
+        try:
+            recent_sites = self.site_page.sites.recent_sites(3)
+        except AttributeError:  # 兼容只提供 list_sites 的桩
+            recent_sites = sites[:3]
+        for site in recent_sites:
             host = str(site.get("host", ""))
             port = site.get("port", "")
+            name = str(site.get("name", ""))
             row = self._row()
             line = self._h(
                 dot("green" if running else "gray"),
                 self._label(host, "mono"),
                 self._label(i18n.tr("home.site_meta", php=site.get("php", "?"), port=port), "muted"),
             )
+            used_at = str(site.get("last_used_at") or "")
+            if used_at:
+                line.addWidget(
+                    self._label(i18n.tr("home.site_last_used", when=_short_when(used_at)), "mono-muted")
+                )
             line.addStretch(1)
             line.addWidget(
                 badge(
@@ -534,9 +554,7 @@ class HomePage(BusyPageMixin, QWidget):
             )
             open_link = QPushButtonLink("↗")
             open_link.setToolTip(i18n.tr("home.site_open_tip", host=host, port=port))
-            open_link.clicked.connect(
-                lambda _checked=False, h=host, p=port: webbrowser.open(f"http://{h}:{p}/")
-            )
+            open_link.clicked.connect(lambda _checked=False, n=name: self._open_site_link(n))
             line.addWidget(open_link)
             row.setLayout(line)
             self.site_card.add_row(row)

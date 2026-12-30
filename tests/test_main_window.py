@@ -58,6 +58,37 @@ def test_main_window_builds(qapp, sandbox, fake_php, monkeypatch):
     assert titles == ["首页", "站点", "PHP", "php.ini", "Nginx", "Hosts", "日志", "设置"]
 
 
+def test_no_button_text_contains_ellipsis(qapp, sandbox, fake_php, monkeypatch):
+    """逐页巡检：主窗口所有页签里的按钮（含卡片链接动作）文案都不带省略号。"""
+    from PyQt6.QtWidgets import QAbstractButton, QLabel
+
+    import core.nginx_manager as nm
+
+    monkeypatch.setattr(nm.NginxManager, "running", lambda self: False)
+    monkeypatch.setattr(nm.NginxManager, "version", lambda self: None)
+    monkeypatch.setattr(nm.NginxManager, "installed", lambda self: False)
+
+    from gui.main import MainWindow
+
+    win = MainWindow()
+    offenders: list[str] = []
+    tabs = win.tabs
+    for i in range(tabs.count()):
+        tabs.setCurrentIndex(i)
+        qapp.processEvents()
+        page = tabs.widget(i)
+        if page is None:
+            continue
+        widgets = list(page.findChildren(QAbstractButton)) + [
+            lbl for lbl in page.findChildren(QLabel) if lbl.objectName() == "linkAction"
+        ]
+        for widget in widgets:
+            text = widget.text() if hasattr(widget, "text") else ""
+            if "…" in text or "..." in text:
+                offenders.append(f"tab{i}:{type(widget).__name__}:{text}")
+    assert not offenders, f"按钮文案带了省略号: {offenders}"
+
+
 def test_ini_tab_hidden_by_default(qapp, sandbox, fake_php, monkeypatch):
     """php.ini 页默认不显示，只从 PHP 列表进入。"""
     import core.nginx_manager as nm

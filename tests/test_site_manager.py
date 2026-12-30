@@ -101,6 +101,19 @@ def test_write_nginx_conf_includes_each_site(mgr, tmp_path):
     assert mgr.conf_path("s2").as_posix() in text
 
 
+def test_write_nginx_conf_raises_server_names_hash_for_long_domain(mgr, tmp_path):
+    """超长域名（>32 字节）必须补 server_names_hash_bucket_size，否则 nginx 起不来。"""
+    mgr.add("s1", "shopv5jkg2zb.shop.buya.hq.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    text = mgr.write_nginx_conf().read_text(encoding="utf-8")
+    assert "server_names_hash_bucket_size 64;" in text
+
+
+def test_write_nginx_conf_omits_hash_bucket_for_short_domains(mgr, tmp_path):
+    mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    text = mgr.write_nginx_conf().read_text(encoding="utf-8")
+    assert "server_names_hash_bucket_size" not in text
+
+
 def test_next_port_skips_used(mgr, tmp_path):
     mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
     assert mgr.next_port() == 8081
@@ -145,3 +158,61 @@ def test_hand_written_conf_survives_regeneration(mgr, tmp_path):
     mgr.write_conf("s1", text)
     mgr.write_nginx_conf()  # 主配置重建不应覆盖片段
     assert "# 手写注释" in mgr.read_conf("s1")
+
+
+# ---------- 创建时间 / 最近使用 ----------
+
+
+def _meta(mgr, name: str) -> dict:
+    return json.loads((mgr.sites_dir / name / "site.json").read_text(encoding="utf-8"))
+
+
+def _edit_meta(mgr, name: str, **fields) -> None:
+    path = mgr.sites_dir / name / "site.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(fields)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_add_records_created_at(mgr, tmp_path):
+    site = mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    assert len(site["created_at"]) == 19  # YYYY-MM-DD HH:MM:SS
+    assert _meta(mgr, "s1")["created_at"] == site["created_at"]
+
+
+def test_update_keeps_created_at(mgr, tmp_path):
+    mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    _edit_meta(mgr, "s1", created_at="2026-01-02 03:04:05")
+    mgr.update("s1", php_version="8.4.27")
+    assert _meta(mgr, "s1")["created_at"] == "2026-01-02 03:04:05"
+
+
+def test_legacy_site_without_created_at_gets_file_time(mgr, tmp_path):
+    """旧版 site.json 没有 created_at：按元数据文件时间兜底，不报错。"""
+    mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    path = mgr.sites_dir / "s1" / "site.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.pop("created_at")
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    site = mgr.list_sites()[0]
+    assert len(site["created_at"]) == 19
+
+
+def test_touch_records_last_used_at(mgr, tmp_path):
+    mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    assert not mgr.get("s1").get("last_used_at")
+    site = mgr.touch("s1", when="2026-12-30 10:20:30")
+    assert site["last_used_at"] == "2026-12-30 10:20:30"
+    assert _meta(mgr, "s1")["last_used_at"] == "2026-12-30 10:20:30"
+    assert mgr.touch("missing") is None
+
+
+def test_recent_sites_orders_by_last_used_then_created(mgr, tmp_path):
+    for i, name in enumerate(("s1", "s2", "s3", "s4"), start=1):
+        mgr.add(name, f"{name}.local", 8080 + i, str(tmp_path / f"w{i}"), "8.3.36")
+        _edit_meta(mgr, name, created_at=f"2026-01-0{i} 09:00:00")
+    mgr.touch("s1", when="2026-12-29 10:00:00")
+    mgr.touch("s3", when="2026-12-30 12:00:00")
+    # 用过的按最近使用倒序，没用过的按创建时间倒序兜底
+    assert [s["name"] for s in mgr.recent_sites()] == ["s3", "s1", "s4", "s2"]
+    assert [s["name"] for s in mgr.recent_sites(3)] == ["s3", "s1", "s4"]

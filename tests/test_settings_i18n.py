@@ -69,6 +69,29 @@ def test_all_gui_translation_keys_exist_in_zh_and_en():
     assert not missing_en, f"Missing in EN: {missing_en}"
 
 
+# 按钮文案一律不带省略号（状态文案、占位提示不在此列）
+BUTTON_KEYS_WITHOUT_ELLIPSIS = (
+    "common.edit",
+    "common.browse",
+    "home.add_site",
+    "settings.update.install_btn",
+    "settings.update.install_ready_btn",
+    "settings.update.dir_browse",
+    "update.dialog.dir_browse",
+)
+
+
+def test_button_labels_have_no_ellipsis():
+    """20 种语言里，按钮文案键都不允许出现 … 或 ...。"""
+    bad: list[tuple[str, str, str]] = []
+    for code, table in i18n.TRANSLATIONS.items():
+        for key in BUTTON_KEYS_WITHOUT_ELLIPSIS:
+            value = table.get(key, "")
+            if "…" in value or "..." in value:
+                bad.append((code, key, value))
+    assert not bad, f"按钮文案不应带省略号: {bad}"
+
+
 def test_settings_page_language_switch(qapp, sandbox):
     pytest.importorskip("PyQt6")
     from PyQt6.QtCore import QEventLoop, QTimer

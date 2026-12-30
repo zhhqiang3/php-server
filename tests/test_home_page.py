@@ -92,3 +92,61 @@ def test_card_click_emits_navigate(pages):
     pages.php_card.clicked.emit()
     pages.hosts_card.clicked.emit()
     assert got == [pages.php_page, pages.hosts_page]
+
+
+# ---------- 站点卡：最近使用 ----------
+
+
+def _card_rows(card) -> list[list[str]]:
+    from PyQt6.QtWidgets import QLabel
+
+    rows = []
+    for i in range(card.rows_layout.count()):
+        widget = card.rows_layout.itemAt(i).widget()
+        if widget is not None:
+            rows.append([lbl.text() for lbl in widget.findChildren(QLabel)])
+    return rows
+
+
+def _write_meta(sites, name: str, **fields) -> None:
+    import json
+
+    path = sites.sites_dir / name / "site.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(fields)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_site_card_lists_recently_used_sites(pages, sandbox):
+    """首页站点卡按最近使用排序：用过的排前，没用过的按创建时间兜底，最多 3 个。"""
+    sites = pages.site_page.sites
+    for i, name in enumerate(("s1", "s2", "s3", "s4"), start=1):
+        sites.add(name, f"{name}.local", 8080 + i, str(sandbox / f"w{i}"), "8.3.36")
+        _write_meta(sites, name, created_at=f"2026-01-0{i} 09:00:00")
+    sites.touch("s1", when="2026-12-29 10:00:00")
+    sites.touch("s3", when="2026-12-30 12:00:00")
+
+    pages.refresh()
+    rows = _card_rows(pages.site_card)
+    assert len(rows) == 3
+    assert any("s3.local" in t for t in rows[0])
+    assert any("s1.local" in t for t in rows[1])
+    assert any("s4.local" in t for t in rows[2])
+    assert any("最近使用 12-30 12:00" in t for t in rows[0])
+    assert not any("最近使用" in t for t in rows[2])
+
+
+def test_home_open_link_marks_site_used_and_reorders(pages, sandbox, monkeypatch):
+    """首页点 ↗ 打开站点后记为最近使用，并立刻排到卡片第一行。"""
+    sites = pages.site_page.sites
+    for i, name in enumerate(("s1", "s2"), start=1):
+        sites.add(name, f"{name}.local", 8080 + i, str(sandbox / f"w{i}"), "8.3.36")
+        _write_meta(sites, name, created_at=f"2026-01-0{i} 09:00:00")
+    opened = []
+    monkeypatch.setattr("gui.site_page.webbrowser.open", lambda url: opened.append(url))
+
+    pages._open_site_link("s2")
+    assert opened == ["http://s2.local:8082/"]
+    assert sites.get("s2").get("last_used_at")
+    rows = _card_rows(pages.site_card)
+    assert any("s2.local" in t for t in rows[0])

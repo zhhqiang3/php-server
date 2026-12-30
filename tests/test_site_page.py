@@ -105,15 +105,19 @@ def _build_ui(page):
         QVBoxLayout,
         QWidget,
     )
+    from gui.site_page import COL_NAME
 
-    page.table = QTableWidget(0, 6)
-    page.table.setHorizontalHeaderLabels(["名称", "域名", "端口", "PHP 版本", "状态", "fastcgi"])
+    page._sort_col = COL_NAME
+    page._sort_desc = False
+    page.table = QTableWidget(0, 7)
+    page.table.setHorizontalHeaderLabels(page._header_labels())
     page.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     page.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    page.table.horizontalHeader().sectionClicked.connect(page._on_header_clicked)
     page.table.itemSelectionChanged.connect(page._load_selected)
     page.search = QLineEdit()
     page.count_badge = QLabel()
-    page.detail_rows = {k: QLabel() for k in ("host", "port", "root", "php", "cgi")}
+    page.detail_rows = {k: QLabel() for k in ("host", "port", "root", "php", "created_at", "cgi")}
     page.detail_badge = QLabel()
     page.detail_box = QWidget()
     page.conf = QTextEdit()
@@ -311,4 +315,156 @@ def test_remove_site_keeps_hosts_when_another_site_shares_domain(
     page.table.selectRow(0)
     page.remove()
     assert "shared.local" not in hosts_file.read_text(encoding="utf-8")
+
+
+# ---------- 创建时间 / 排序 / 最近使用 ----------
+
+
+def _row_names(page) -> list[str]:
+    return [page.table.item(r, 0).text() for r in range(page.table.rowCount())]
+
+
+def _set_time(page, name: str, **fields) -> None:
+    """直接改 site.json 的时间字段，构造可控的排序用例。"""
+    import json
+
+    path = page.sites.sites_dir / name / "site.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(fields)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_table_shows_created_at_column(qapp, sandbox, fake_php, page):
+    """列表新增「创建时间」列（显示到分钟），右侧详情显示完整时间。"""
+    _build_ui(page)
+    page.sites.add("s1", "a.local", 8080, str(sandbox / "w1"), "8.3.36")
+    page.refresh()
+    assert page.table.columnCount() == 7
+    assert page.table.horizontalHeaderItem(6).text() == "创建时间"
+    created = page.table.item(0, 6).text()
+    assert len(created) == 16 and created[4] == "-" and created[13] == ":"
+    page.table.selectRow(0)
+    page._load_selected()
+    detail = page.detail_rows["created_at"].text()
+    assert detail.startswith(created) and len(detail) == 19
+
+
+def _click_header(page, col):
+    """点击表头第 col 列（触发 sectionClicked）。"""
+    page.table.horizontalHeader().sectionClicked.emit(col)
+
+
+def test_sort_by_created_at(qapp, sandbox, fake_php, page):
+    """表头排序：默认名称升序 ▲；创建时间默认新→旧 ▼，再点切旧→新 ▲。"""
+    _build_ui(page)
+    for i, name in enumerate(("s1", "s2", "s3"), start=1):
+        page.sites.add(name, f"{name}.local", 8080 + i, str(sandbox / f"w{i}"), "8.3.36")
+    _set_time(page, "s1", created_at="2026-01-01 09:00:00")
+    _set_time(page, "s2", created_at="2026-03-01 09:00:00")
+    _set_time(page, "s3", created_at="2026-02-01 09:00:00")
+    page.refresh()
+    assert _row_names(page) == ["s1", "s2", "s3"]
+    assert page.table.horizontalHeaderItem(0).text() == "名称 ▲"
+    assert page.table.horizontalHeaderItem(6).text() == "创建时间"
+
+    # 第一次点「创建时间」→ 新→旧 ▼
+    _click_header(page, 6)
+    assert _row_names(page) == ["s2", "s3", "s1"]
+    assert page.table.horizontalHeaderItem(6).text() == "创建时间 ▼"
+    assert page.table.horizontalHeaderItem(0).text() == "名称"
+
+    # 同列再点 → 旧→新 ▲
+    _click_header(page, 6)
+    assert _row_names(page) == ["s1", "s3", "s2"]
+    assert page.table.horizontalHeaderItem(6).text() == "创建时间 ▲"
+
+    # 切到「名称」列 → 从升序开始
+    _click_header(page, 0)
+    assert _row_names(page) == ["s1", "s2", "s3"]
+    assert page.table.horizontalHeaderItem(0).text() == "名称 ▲"
+    assert page.table.horizontalHeaderItem(6).text() == "创建时间"
+
+
+def test_sort_by_port_and_host(qapp, sandbox, fake_php, page):
+    """端口升序；再点一次降序；域名列同样可点。"""
+    _build_ui(page)
+    page.sites.add("s1", "z.local", 9000, str(sandbox / "w1"), "8.3.36")
+    page.sites.add("s2", "a.local", 8080, str(sandbox / "w2"), "8.3.36")
+    page.sites.add("s3", "m.local", 8081, str(sandbox / "w3"), "8.3.36")
+    _click_header(page, 2)
+    assert _row_names(page) == ["s2", "s3", "s1"]
+    assert page.table.horizontalHeaderItem(2).text() == "端口 ▲"
+    _click_header(page, 2)
+    assert _row_names(page) == ["s1", "s3", "s2"]
+    assert page.table.horizontalHeaderItem(2).text() == "端口 ▼"
+
+    _click_header(page, 1)
+    assert _row_names(page) == ["s2", "s3", "s1"]
+    assert page.table.horizontalHeaderItem(1).text() == "域名 ▲"
+
+
+def test_sort_by_php_version_is_numeric(qapp, sandbox, fake_php, page):
+    """PHP 版本按数字段比较：8.3.36 < 8.4.27，不能按字符串比较。"""
+    _build_ui(page)
+    page.sites.add("s1", "a.local", 8080, str(sandbox / "w1"), "8.4.27")
+    page.sites.add("s2", "b.local", 8080, str(sandbox / "w2"), "8.3.36")
+    _click_header(page, 3)
+    assert _row_names(page) == ["s2", "s1"]
+    assert page.table.horizontalHeaderItem(3).text() == "PHP 版本 ▲"
+
+
+def test_header_click_keeps_selection_and_works_with_search(qapp, sandbox, fake_php, page):
+    """排序后保持选中的站点；搜索过滤后表头排序仍生效。"""
+    _build_ui(page)
+    for i, name in enumerate(("s1", "s2", "s3"), start=1):
+        page.sites.add(name, f"{name}.local", 8080 + i, str(sandbox / f"w{i}"), "8.3.36")
+        _set_time(page, name, created_at=f"2026-01-0{i} 09:00:00")
+    page.refresh()
+    page.table.selectRow(0)
+    page.refresh()
+    _click_header(page, 6)
+    assert _row_names(page) == ["s3", "s2", "s1"]
+    assert page._selected_name() == "s1"
+
+    page.search.setText("s2")
+    page.refresh()
+    assert _row_names(page) == ["s2"]
+    page.search.setText("")
+    page.refresh()
+    assert _row_names(page) == ["s3", "s2", "s1"]
+
+
+def test_open_site_marks_last_used(qapp, sandbox, fake_php, page, monkeypatch):
+    opened = []
+    monkeypatch.setattr("gui.site_page.webbrowser.open", lambda url: opened.append(url))
+    _build_ui(page)
+    page.sites.add("s1", "a.local", 8080, str(sandbox / "w1"), "8.3.36")
+    page.refresh()
+    page.table.selectRow(0)
+    assert not page.sites.get("s1").get("last_used_at")
+    page.open_site()
+    assert opened == ["http://a.local:8080/"]
+    assert page.sites.get("s1").get("last_used_at")
+
+
+def test_open_site_by_name_opens_and_touches(qapp, sandbox, fake_php, page, monkeypatch):
+    """首页按站点点 ↗：走站点页统一打开并记为最近使用。"""
+    opened = []
+    monkeypatch.setattr("gui.site_page.webbrowser.open", lambda url: opened.append(url))
+    _build_ui(page)
+    page.sites.add("s1", "a.local", 8080, str(sandbox / "w1"), "8.3.36")
+    assert page.open_site_by_name("s1") is True
+    assert opened == ["http://a.local:8080/"]
+    assert page.sites.get("s1").get("last_used_at")
+    assert page.open_site_by_name("missing") is False
+
+
+def test_save_conf_marks_last_used(qapp, sandbox, fake_php, page):
+    _build_ui(page)
+    page.sites.add("s1", "a.local", 8080, str(sandbox / "w1"), "8.3.36")
+    page.refresh()
+    page.table.selectRow(0)
+    page.conf.setPlainText("server {}")
+    page.save_conf()
+    assert page.sites.get("s1").get("last_used_at")
 
