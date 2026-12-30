@@ -68,6 +68,8 @@ class MainWindow(QMainWindow):
     QUIET_SECONDS = 20.0
     # 同一条通知在这个时间窗内不重复弹
     NOTIFY_DEDUPE_SECONDS = 60.0
+    # 切回首页时防火墙放行状态的重查间隔
+    FIREWALL_RECHECK_SECONDS = 15.0
 
     def __init__(self) -> None:
         super().__init__()
@@ -186,6 +188,8 @@ class MainWindow(QMainWindow):
         self._watchdog_timer.setInterval(4000)
         self._watchdog_timer.timeout.connect(self._run_watchdog_tick)
         self._watchdog_timer.start()
+        self._firewall_checked_at = 0.0
+        self._firewall_check_ready = True
 
     # ---------- 通知出口：启动静默 + 去重 ----------
 
@@ -231,6 +235,7 @@ class MainWindow(QMainWindow):
 
     def _check_firewall_async(self) -> None:
         """后台检测 nginx/php-cgi 是否已有放行规则；缺规则才点亮首页横幅。"""
+        self._firewall_checked_at = time.monotonic()
 
         def _work() -> None:
             try:
@@ -238,12 +243,26 @@ class MainWindow(QMainWindow):
                 missing = [str(p) for p in firewall.missing_targets(targets)]
             except Exception:  # noqa: BLE001 — 检测失败就不打扰用户
                 missing = []
-            self._firewall_missing.emit(missing)
+            try:
+                self._firewall_missing.emit(missing)
+            except RuntimeError:  # 窗口已销毁，后台线程收尾时丢弃结果
+                pass
 
         threading.Thread(target=_work, name="lanstack-firewall", daemon=True).start()
 
+    def _check_firewall_throttled(self) -> None:
+        """切回首页时按节流间隔重查一次（系统弹窗点了允许后横幅能自动收起）。"""
+        if not getattr(self, "_firewall_check_ready", False):
+            return
+        if not self.isVisible():
+            return
+        if time.monotonic() - getattr(self, "_firewall_checked_at", 0.0) < self.FIREWALL_RECHECK_SECONDS:
+            return
+        self._check_firewall_async()
+
     def _on_firewall_missing(self, missing: list) -> None:
         if not missing:
+            self.home_page.set_firewall_notice(False)
             return
         self.home_page.set_firewall_notice(True)
         names = "、".join(sorted({Path(str(p)).name for p in missing}))
@@ -497,6 +516,7 @@ class MainWindow(QMainWindow):
         widget = self.tabs.widget(index)
         if widget is self.home_page:
             self.home_page.refresh()
+            self._check_firewall_throttled()
         elif widget is self.php_page:
             self.php_page.refresh()
         elif widget is self.site_page:

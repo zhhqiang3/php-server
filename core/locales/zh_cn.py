@@ -625,6 +625,8 @@ ZH_CN: dict[str, str] = {
     "firewall.msg.exists": "防火墙放行规则已存在，无需重复添加",
     "firewall.msg.added": "已添加 {n} 条防火墙放行规则",
     "firewall.msg.need_admin": "添加防火墙规则需要管理员权限：请以管理员身份运行本工具后重试，或在系统弹窗里点「允许访问」",
+    "firewall.msg.uac_cancelled": "已取消管理员授权，未添加防火墙放行规则；再次点击「一键放行」并在系统弹窗里允许即可",
+    "firewall.msg.title": "防火墙放行",
     "firewall.msg.failed": "添加防火墙规则失败：{err}",
     "firewall.msg.none": "没有需要放行的程序",
     "firewall.event.missing": "检测到 {name} 尚无防火墙放行规则，Windows 可能弹出「允许访问」窗口",

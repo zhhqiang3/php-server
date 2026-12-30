@@ -741,10 +741,10 @@ class PageHeader(QWidget):
         super().__init__(parent)
         self.setObjectName("pageHeader")
 
-        self.breadcrumb = QWidget()
+        self.breadcrumb = QWidget(self)
         self.breadcrumb.setVisible(False)
         self.back_btn = ghost(i18n.tr("common.back"))
-        self.crumb_label = QLabel("")
+        self.crumb_label = QLabel("", self.breadcrumb)
         self.crumb_label.setStyleSheet("color: #888;")
         crumb_row = QHBoxLayout(self.breadcrumb)
         crumb_row.setContentsMargins(0, 0, 0, 0)
@@ -753,15 +753,17 @@ class PageHeader(QWidget):
         crumb_row.addWidget(self.crumb_label)
         crumb_row.addStretch(1)
 
-        self.title = QLabel(title)
+        # 显式指定父对象：布局装到 self 之前就调用 setVisible(True) 时，
+        # 无父控件的 QLabel 会被 Qt 当成顶层窗口闪现一下（启动时的小白框）。
+        self.title = QLabel(title, self)
         self.title.setObjectName("pageTitle")
 
-        self.subtitle = QLabel(subtitle)
+        self.subtitle = QLabel(subtitle, self)
         self.subtitle.setObjectName("pageSubtitle")
         self.subtitle.setWordWrap(True)
         self.subtitle.setVisible(bool(subtitle))
 
-        self.actions = QWidget()
+        self.actions = QWidget(self)
         self.actions.setObjectName("pageActions")
         self.actions_layout = QHBoxLayout(self.actions)
         self.actions_layout.setContentsMargins(0, 0, 0, 0)

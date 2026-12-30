@@ -625,6 +625,8 @@ EN: dict[str, str] = {
     "firewall.msg.exists": "Firewall allow rules already exist",
     "firewall.msg.added": "Added {n} firewall allow rule(s)",
     "firewall.msg.need_admin": "Adding firewall rules requires administrator rights: run this tool as administrator and retry, or click \"Allow access\" in the Windows prompt",
+    "firewall.msg.uac_cancelled": "Administrator authorization was cancelled; no firewall allow rule was added. Click \"Allow now\" again and approve the admin prompt.",
+    "firewall.msg.title": "Firewall allow",
     "firewall.msg.failed": "Failed to add firewall rule: {err}",
     "firewall.msg.none": "No program needs to be allowed",
     "firewall.event.missing": "{name} has no firewall allow rule yet; Windows may show an \"Allow access\" prompt",

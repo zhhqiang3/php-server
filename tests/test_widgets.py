@@ -155,3 +155,41 @@ def test_downloader_removes_part_file_on_cancel(tmp_path, monkeypatch):
     assert not dest.exists()
     assert not dest.with_name("file.zip.part").exists()
 
+
+
+# ---------- 顶层闪现小窗口回归（无父控件 setVisible(True) 会被当成窗口） ----------
+
+
+def test_page_header_children_are_not_top_level_windows(qapp):
+    """PageHeader 的标题/副标题/操作区必须先挂父对象：否则副标题 setVisible(True)
+    会在启动时闪现一个 2cm 大小的空白顶层窗口。"""
+    from gui.ui import PageHeader
+
+    header = PageHeader("标题", "副标题")
+    assert header.title.isWindow() is False
+    assert header.subtitle.isWindow() is False
+    assert header.subtitle.isHidden() is False  # 在父窗口内可见（非 setVisible(False)）
+    assert header.breadcrumb.isWindow() is False
+    assert header.actions.isWindow() is False
+
+
+def test_settings_card_shell_badge_is_not_top_level_window(qapp):
+    from gui.settings_page import _card_shell
+
+    card, _layout, title, badge_lbl = _card_shell("外观", "徽标", "blue")
+    assert title.isWindow() is False
+    assert badge_lbl.isWindow() is False
+    assert badge_lbl.parent() is card
+    assert badge_lbl.isHidden() is False
+
+
+def test_home_card_children_are_not_top_level_windows(qapp):
+    from gui.ui import Card
+
+    card = Card("站点")
+    card.set_badge("运行中", "green")
+    card.set_dot("green")
+    card.add_action(__import__("gui.ui", fromlist=["ghost"]).ghost("按钮"))
+    card.add_footer(__import__("gui.ui", fromlist=["ghost"]).ghost("链接"))
+    for child in (card.badge_label, card.dot_label, card.actions, card.rows_container, card.footer):
+        assert child.isWindow() is False

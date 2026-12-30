@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -319,22 +320,42 @@ class HomePage(BusyPageMixin, QWidget):
         self.firewall_banner.setVisible(bool(needed))
 
     def _on_firewall_allow(self) -> None:
-        targets = self.firewall_targets()
         self.busy_run(
             i18n.tr("busy.firewall"),
-            lambda: [firewall.add_allow_rule(exe) for exe in targets],
+            self._work_firewall_allow,
             apply=self._apply_firewall_allow,
             buttons=(self._fw_allow_btn,),
             detail="netsh advfirewall",
         )
 
+    def _work_firewall_allow(self) -> list[tuple[bool, str]]:
+        """线程安全：先直接添加；非管理员时弹一次 UAC 提权批量添加。"""
+        targets = self.firewall_targets()
+        results: list[tuple[bool, str]] = []
+        pending: list[int] = []
+        for exe in targets:
+            ok, status = firewall.add_allow_rule(exe)
+            results.append((ok, status))
+            if not ok and status == "need-admin":
+                pending.append(len(results) - 1)
+        if pending:
+            ok, status = firewall.add_allow_rules_uac(
+                [targets[i] for i in pending]
+            )
+            for idx in pending:
+                results[idx] = (True, "added") if ok else (False, status)
+        return results
+
     def _apply_firewall_allow(self, payload: object) -> None:
         results = payload if isinstance(payload, list) else []
         added = sum(1 for ok, status in results if ok and status == "added")
+        cancelled = any(status == "cancelled" for _ok, status in results)
         need_admin = any(status == "need-admin" for _ok, status in results)
         failed = [status for ok, status in results if not ok and str(status).startswith("failed")]
         if added:
             msg = i18n.tr("firewall.msg.added", n=added)
+        elif cancelled:
+            msg = i18n.tr("firewall.msg.uac_cancelled")
         elif need_admin:
             msg = i18n.tr("firewall.msg.need_admin")
         elif failed:
@@ -347,6 +368,13 @@ class HomePage(BusyPageMixin, QWidget):
         self._status(msg)
         # 还有没放行的就继续留着横幅
         self.set_firewall_notice(any(not ok for ok, _status in results))
+        # 没有新增时明确给个弹窗反馈，避免点了「一键放行」像没反应
+        if not added:
+            title = i18n.tr("firewall.msg.title")
+            if failed and not cancelled and not need_admin:
+                QMessageBox.warning(self, title, msg)
+            else:
+                QMessageBox.information(self, title, msg)
 
     # ---------- 一键启动 / 一键重启（后台线程 + loading） ----------
 

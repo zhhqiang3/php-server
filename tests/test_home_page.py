@@ -150,3 +150,101 @@ def test_home_open_link_marks_site_used_and_reorders(pages, sandbox, monkeypatch
     assert sites.get("s2").get("last_used_at")
     rows = _card_rows(pages.site_card)
     assert any("s2.local" in t for t in rows[0])
+
+
+# ---------- 防火墙一键放行 ----------
+
+
+def test_firewall_work_elevates_when_not_admin(pages, monkeypatch):
+    """非管理员点一键放行：弹 UAC 批量添加，成功则返回全部 added。"""
+    from pathlib import Path
+
+    from core import firewall
+
+    targets = [Path("C:/nginx/nginx.exe"), Path("D:/php/8.3.38/php-cgi.exe")]
+    monkeypatch.setattr(pages, "firewall_targets", lambda: targets)
+    monkeypatch.setattr(
+        firewall,
+        "add_allow_rule",
+        lambda exe: (False, "need-admin"),
+    )
+    seen: list[list[str]] = []
+
+    def fake_uac(exes):
+        seen.append([str(e) for e in exes])
+        return True, "added"
+
+    monkeypatch.setattr(firewall, "add_allow_rules_uac", fake_uac)
+
+    results = pages._work_firewall_allow()
+    assert seen == [[str(p) for p in targets]]
+    assert results == [(True, "added"), (True, "added")]
+
+
+def test_firewall_work_reports_cancelled_uac(pages, monkeypatch):
+    from pathlib import Path
+
+    from core import firewall
+
+    monkeypatch.setattr(pages, "firewall_targets", lambda: [Path("C:/nginx/nginx.exe")])
+    monkeypatch.setattr(firewall, "add_allow_rule", lambda exe: (False, "need-admin"))
+    monkeypatch.setattr(firewall, "add_allow_rules_uac", lambda exes: (False, "cancelled"))
+
+    assert pages._work_firewall_allow() == [(False, "cancelled")]
+
+
+def test_firewall_apply_cancelled_shows_dialog_and_keeps_banner(pages, monkeypatch):
+    import gui.home_page as gui_home
+
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        gui_home.QMessageBox,
+        "information",
+        lambda parent, title, text, *a, **k: shown.append((title, text)),
+    )
+    pages.set_firewall_notice(True)
+
+    pages._apply_firewall_allow([(False, "cancelled")])
+
+    assert len(shown) == 1 and "取消" in shown[0][1]
+    assert pages.firewall_banner.isHidden() is False
+
+
+def test_firewall_apply_added_hides_banner_without_dialog(pages, monkeypatch):
+    import gui.home_page as gui_home
+
+    called: list[str] = []
+    monkeypatch.setattr(
+        gui_home.QMessageBox,
+        "information",
+        lambda *a, **k: called.append("info"),
+    )
+    monkeypatch.setattr(
+        gui_home.QMessageBox,
+        "warning",
+        lambda *a, **k: called.append("warn"),
+    )
+    pages.set_firewall_notice(True)
+
+    pages._apply_firewall_allow([(True, "added"), (True, "exists")])
+
+    assert pages.firewall_banner.isHidden() is True
+    assert called == []
+
+
+def test_firewall_apply_exists_shows_dialog(pages, monkeypatch):
+    """规则已存在时给弹窗反馈，不再只有状态栏一闪而过。"""
+    import gui.home_page as gui_home
+
+    shown: list[str] = []
+    monkeypatch.setattr(
+        gui_home.QMessageBox,
+        "information",
+        lambda parent, title, text, *a, **k: shown.append(text),
+    )
+    pages.set_firewall_notice(True)
+
+    pages._apply_firewall_allow([(True, "exists")])
+
+    assert len(shown) == 1 and "已存在" in shown[0]
+    assert pages.firewall_banner.isHidden() is True

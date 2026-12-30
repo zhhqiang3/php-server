@@ -109,9 +109,10 @@ def _card_shell(
     head = QHBoxLayout()
     head.setContentsMargins(0, 0, 0, 0)
     head.setSpacing(8)
-    title_lbl = QLabel(title)
+    title_lbl = QLabel(title, card)
     title_lbl.setObjectName("cardTitle")
     badge_lbl = badge(badge_text, badge_kind)
+    badge_lbl.setParent(card)  # 先挂父对象，避免 setVisible(True) 时闪出顶层小窗口
     badge_lbl.setVisible(bool(badge_text))
     head.addWidget(title_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
     head.addWidget(badge_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
