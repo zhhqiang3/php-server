@@ -44,6 +44,7 @@ from PyQt6.QtWidgets import (
 
 from core import events, firewall, i18n, updater
 from core.service_watchdog import ServiceWatchdog
+from core.single_instance import SingleInstance
 from core.version import APP_VERSION
 from gui import tray as tray_prefs
 from gui.appearance import apply_appearance
@@ -683,8 +684,13 @@ def main() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("zhhqiang3.lanstack")
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    # 单实例：已有实例在运行时只激活它的主窗口，本进程直接退出
+    single = SingleInstance(parent=app)
+    if not single.try_acquire():
+        return
     apply_appearance(app)
     win = MainWindow()
+    single.activated.connect(win._show_from_tray)
     win.show()
     sys.exit(app.exec())
 
