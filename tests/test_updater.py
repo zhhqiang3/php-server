@@ -545,6 +545,98 @@ def test_launch_self_update_helper_avoids_detached_process(sandbox, monkeypatch)
     assert captured["args"][-2:] == ["-File", str(script)]
 
 
+def test_relaunch_env_strips_pyinstaller_onefile_vars():
+    """回归：自更新助手/重启的新进程必须剔除 PyInstaller onefile 的 _MEI 复用变量。
+
+    这些变量让子进程直接复用旧 exe 的 _MEIxxxx 解压目录；旧进程退出后目录被删，
+    重启的新 exe 就会弹窗 “Failed to load Python DLL ...\_MEIxxxx\python39.dll”。
+    """
+    from core import updater
+
+    base = {
+        "_PYI_APPLICATION_HOME_DIR": r"C:\Temp\_MEI00002a082",
+        "_pyi_archive_file": r"C:\Temp\_MEI00002a082\php-server.pyz",
+        "_PYI_PARENT_PROCESS_LEVEL": "1",
+        "_PYI_SPLASH_IPC": "1234",
+        "MEIPASS2": "keep-me",  # 不带下划线的普通变量不应被误删
+        "_MEIPASS2": r"C:\Temp\_MEI_old",
+        "PATH": r"C:\Windows",
+        "LANGSTACK_KEEP": "1",
+    }
+    env = updater.relaunch_env(base)
+    for key in (
+        "_PYI_APPLICATION_HOME_DIR",
+        "_pyi_archive_file",
+        "_PYI_PARENT_PROCESS_LEVEL",
+        "_PYI_SPLASH_IPC",
+        "_MEIPASS2",
+    ):
+        assert key not in env
+    assert env["MEIPASS2"] == "keep-me"
+    assert env["PATH"] == r"C:\Windows"
+    assert env["LANGSTACK_KEEP"] == "1"
+
+
+def test_launch_helpers_pass_pyinstaller_clean_env(sandbox, monkeypatch):
+    """自更新脚本与新版启动都必须显式传入剔除 PYI 变量后的 env。"""
+    from core import updater
+
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", r"C:\Temp\_MEI00002a082")
+    monkeypatch.setenv("_PYI_ARCHIVE_FILE", r"C:\Temp\_MEI00002a082\php-server.pyz")
+    monkeypatch.setenv("_PYI_PARENT_PROCESS_LEVEL", "1")
+    monkeypatch.setenv("LANGSTACK_KEEP", "1")
+
+    captured: list[dict] = []
+
+    class _FakePopen:
+        def __init__(self, args, **kwargs):
+            captured.append(kwargs)
+
+    monkeypatch.setattr(updater.subprocess, "Popen", _FakePopen)
+    script = sandbox / "apply_update.ps1"
+    script.write_text("exit 0", encoding="utf-8-sig")
+
+    updater.launch_self_update_helper(script)
+    updater.launch_installed_app(sandbox / "app_home" / "php-server.exe")
+
+    assert len(captured) == 2
+    for kwargs in captured:
+        env = kwargs.get("env")
+        assert env is not None
+        assert "_PYI_APPLICATION_HOME_DIR" not in env
+        assert "_PYI_ARCHIVE_FILE" not in env
+        assert "_PYI_PARENT_PROCESS_LEVEL" not in env
+        assert env["LANGSTACK_KEEP"] == "1"
+
+
+def test_self_update_script_clears_pyinstaller_env_before_relaunch(sandbox, monkeypatch):
+    """生成的更新脚本自身也要清掉 _MEI 复用变量，然后再 Start-Process 新版。"""
+    from core import updater
+
+    target_dir = sandbox / "app_home"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir = sandbox / "data" / "updates" / "stage_y"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(updater.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater.sys, "executable", str(target_dir / "php-server.exe"), raising=False)
+
+    script = updater.prepare_self_update(
+        stage_dir,
+        target_dir,
+        target_dir / "php-server.exe",
+        relaunch=True,
+        pid=123456,
+        version="0.7.1",
+    )
+    ps_text = script.read_text(encoding="utf-8-sig")
+    relaunch_idx = ps_text.find("Start-Process")
+    assert relaunch_idx != -1
+    for key in ("_PYI_APPLICATION_HOME_DIR", "_PYI_PARENT_PROCESS_LEVEL", "_MEIPASS2"):
+        idx = ps_text.find(key)
+        assert idx != -1 and idx < relaunch_idx, f"{key} 必须在 Start-Process 之前清理"
+
+
 def test_prepare_self_update_script_gives_up_on_timeout(sandbox, monkeypatch):
     """主进程或同路径实例超时未退出时，脚本必须放弃安装并清理暂存目录，不得带锁强拷贝。"""
     import re as _re

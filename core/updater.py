@@ -434,6 +434,27 @@ def _ps_quote(value: str | Path) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+# PyInstaller onefile 启动时会给子进程注入这些变量，让子进程复用「父进程的」解压目录（_MEIxxxx）。
+# 自更新助手 / 重启的新版进程若继承它们，旧进程退出时父引导器会把旧 _MEI 目录删掉，
+# 新进程就会报 “Failed to load Python DLL ...\_MEIxxxx\python39.dll: 找不到指定的模块”。
+_PYINSTALLER_ENV_KEYS = (
+    "_MEIPASS2",
+    "_PYI_APPLICATION_HOME_DIR",
+    "_PYI_ARCHIVE_FILE",
+    "_PYI_PARENT_PROCESS_LEVEL",
+    "_PYI_SPLASH_IPC",
+)
+
+
+def relaunch_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """给自更新助手与重启的新进程用的环境变量：剔除 PyInstaller onefile 的 _MEI 复用变量。"""
+    env = dict(os.environ if base is None else base)
+    drop = {k.lower() for k in _PYINSTALLER_ENV_KEYS}
+    for key in [k for k in env if k.lower() in drop]:
+        env.pop(key, None)
+    return env
+
+
 def update_result_path() -> Path:
     """自更新结果文件路径（助手脚本写入，下次启动读取并提示）。"""
     return updates_dir() / "update_result.json"
@@ -559,6 +580,11 @@ def prepare_self_update(
     )
 
     script = f"""$ErrorActionPreference = 'Stop'
+# 清掉 PyInstaller onefile 的 _MEI 复用变量：旧进程退出会删掉旧 _MEI 目录，
+# 若新版进程继承这些变量就会复用已删除的目录，报 Failed to load Python DLL
+foreach ($k in @('_MEIPASS2','_PYI_APPLICATION_HOME_DIR','_PYI_ARCHIVE_FILE','_PYI_PARENT_PROCESS_LEVEL','_PYI_SPLASH_IPC')) {{
+    Remove-Item -LiteralPath ("Env:" + $k) -ErrorAction SilentlyContinue
+}}
 $waitPid = {wait_pid}
 $sourceDir = {_ps_quote(payload_dir)}
 $targetDir = {_ps_quote(target_dir)}
@@ -648,11 +674,16 @@ def launch_self_update_helper(script_path: Path) -> None:
         ],
         creationflags=creation_flags,
         close_fds=True,
+        env=relaunch_env(),
     )
 
 
 def launch_installed_app(target_exe: Path) -> None:
-    """独立启动指定目录下的新版程序。"""
+    """独立启动指定目录下的新版程序。
+
+    必须传入剔除 _MEIPASS2 等变量后的环境：否则新版 exe 会继承旧进程的 _MEI 目录，
+    旧进程退出后目录被删，新版直接报 “Failed to load Python DLL”。
+    """
     creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
         subprocess, "CREATE_NEW_PROCESS_GROUP", 0
     )
@@ -661,6 +692,7 @@ def launch_installed_app(target_exe: Path) -> None:
         cwd=str(target_exe.parent),
         creationflags=creation_flags,
         close_fds=True,
+        env=relaunch_env(),
     )
 
 
