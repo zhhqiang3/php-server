@@ -96,6 +96,12 @@ data/www/            默认网站目录
 
 ## 更新记录
 
+### v0.7.2（2026-12-30）
+
+- **长域名桶大小计算覆盖 `site.conf` 里的别名**：此前只按 `site.json` 的 host 找最长域名，如果站点在 `site.conf` 的 `server_name` 里手写了更长的别名（例如 `xtx-fenzhan` 的 host 是 23 字节，别名 `qianxihe.fenzhan.xtx.hq.local` 是 29 字节），可能算小甚至不生成 `server_names_hash_bucket_size`，导致 `nginx -t` 失败并回滚。现在同时扫描每个站点 `site.conf` 中生效的 `server_name`（注释掉的不算），按最长名字生成桶大小
+- 所有会重建主配置的入口——站点增删改、MCP 的 `reload` / `add` / `update` / `write_conf`、配置导入、Nginx 启停与 `nginx -t`——都走同一个生成函数，长域名会自动带上 `server_names_hash_bucket_size`，不需要再手工补 `fix_main_conf.py`
+- 新增 3 项回归测试（共 316 个通过）
+
 ### v0.7.1（2026-12-30）
 
 - **修复应用内更新安装后重启报错 `Failed to load Python DLL ...\_MEIxxxx\python39.dll`**：PyInstaller onefile 会给子进程注入 `_PYI_APPLICATION_HOME_DIR`、`_PYI_PARENT_PROCESS_LEVEL` 等变量，让子进程复用旧进程的临时解压目录（`_MEIxxxx`）。自更新助手和它重启的新版 exe 继承这些变量后，旧进程退出会删掉旧 `_MEI` 目录，新版便去已删除的目录加载 `python39.dll` 导致失败。现在启动自更新助手、重启新版进程以及生成的更新脚本里都会先剔除这些变量，新版重启后自行解压到新的临时目录，正常启动；直接安装到其它目录后的自动启动同样生效

@@ -12,6 +12,7 @@ from core.paths import load_config, resolve
 from core.php_manager import PHPManager, _default_cgi_port
 
 _SERVER_RE = re.compile(r"^\s*server\s*\{", re.MULTILINE)
+_SERVER_NAME_RE = re.compile(r"^\s*server_name\s+([^;]+);", re.MULTILINE | re.IGNORECASE)
 _FASTCGI_PORT_RE = re.compile(r"(\bfastcgi_pass\s+[^\s;]*:)(\d+)(\s*;)", re.IGNORECASE)
 
 # 站点时间戳统一用本地时间字符串：字段定长、可直接按字符串排序，也方便界面展示
@@ -298,6 +299,28 @@ http {{
         (self.nginx_dir / "logs").mkdir(parents=True, exist_ok=True)
         return path
 
+    def _longest_server_name(self) -> int:
+        """站点里最长的 server_name 字节数：site.json 的 host 加上 site.conf 里手写的别名。
+
+        别名可能比 host 长（如 xtx-fenzhan 的 host 是 23 字节的 ua.fenzhan...，
+        site.conf 里另有 29 字节的 qianxihe.fenzhan...），只扫 host 会算小桶大小。
+        """
+        longest = 0
+        for s in self.list_sites():
+            for n in str(s.get("host") or "").split():
+                longest = max(longest, len(n))
+            conf = self.conf_path(s["name"])
+            if not conf.exists():
+                continue
+            try:
+                text = conf.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for m in _SERVER_NAME_RE.finditer(text):
+                for n in m.group(1).split():
+                    longest = max(longest, len(n))
+        return longest
+
     def _server_names_hash_block(self) -> str:
         """域名越长/越多，nginx 默认 32 字节的 server_names_hash 会建不起来。
 
@@ -305,10 +328,7 @@ http {{
         server_names_hash_bucket_size: 32"，所以只要域名超过 16 字节就按最长域名
         推一个够用的桶大小（2 的幂，最小 64）；短域名保持默认，不加多余设置。
         """
-        longest = max(
-            (len(n) for s in self.list_sites() for n in str(s.get("host") or "").split()),
-            default=0,
-        )
+        longest = self._longest_server_name()
         if longest <= 16:
             return ""
         size = 64

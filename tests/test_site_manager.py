@@ -114,6 +114,47 @@ def test_write_nginx_conf_omits_hash_bucket_for_short_domains(mgr, tmp_path):
     assert "server_names_hash_bucket_size" not in text
 
 
+def test_hash_bucket_counts_long_alias_in_site_conf(mgr, tmp_path):
+    """site.conf 里的 server_name 别名比 site.json 的 host 长时，也要按别名算桶大小。
+
+    真实案例：xtx-fenzhan 的 host 是 23 字节的 ua.fenzhan...，site.conf 里另有
+    29 字节的 qianxihe.fenzhan...；只看 host 会漏掉更长的别名。
+    """
+    mgr.add("xtx", "ua.fenzhan.xtx.hq.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    conf = mgr.read_conf("xtx").replace(
+        "server_name ua.fenzhan.xtx.hq.local;",
+        "server_name ua.fenzhan.xtx.hq.local qianxihe.fenzhan.xtx.hq.local;",
+    )
+    mgr.write_conf("xtx", conf)
+    text = mgr.write_nginx_conf().read_text(encoding="utf-8")
+    assert "server_names_hash_bucket_size 64;" in text
+
+
+def test_hash_bucket_ignores_short_host_even_with_long_alias(mgr, tmp_path):
+    """host ≤16 字节但 site.conf 里有长别名时，同样要补 server_names_hash_bucket_size。"""
+    mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    assert "server_names_hash_bucket_size" not in mgr.write_nginx_conf().read_text(encoding="utf-8")
+    mgr.write_conf(
+        "s1",
+        mgr.read_conf("s1").replace("server_name a.local;", "server_name a.local long-alias.shop.buya.hq.local;"),
+    )
+    text = mgr.write_nginx_conf().read_text(encoding="utf-8")
+    assert "server_names_hash_bucket_size 64;" in text
+
+
+def test_hash_bucket_scales_for_very_long_alias_and_ignores_comments(mgr, tmp_path):
+    """超过 64 字节的别名升级到 128；注释掉的 server_name 不参与计算。"""
+    mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
+    base = mgr.read_conf("s1")
+    # 只在注释里出现长名字：不应触发桶设置
+    mgr.write_conf("s1", base.replace("server_name a.local;", "server_name a.local;\n    # server_name " + "x" * 70 + ";"))
+    assert "server_names_hash_bucket_size" not in mgr.write_nginx_conf().read_text(encoding="utf-8")
+    # 真正生效的 70 字节别名：桶大小升到 128
+    mgr.write_conf("s1", base.replace("server_name a.local;", f"server_name a.local {'y' * 70}.local;"))
+    text = mgr.write_nginx_conf().read_text(encoding="utf-8")
+    assert "server_names_hash_bucket_size 128;" in text
+
+
 def test_next_port_skips_used(mgr, tmp_path):
     mgr.add("s1", "a.local", 8080, str(tmp_path / "w1"), "8.3.36")
     assert mgr.next_port() == 8081
